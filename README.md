@@ -26,6 +26,7 @@ Select an extension for setup, configuration, and usage.
 | [`@jamesakeech/omada`](omada/)                             | Monitor Omada networks, detect configuration changes, and run device operations.  |
 | [`@jamesakeech/pocket-id`](pocket-id/)                     | Read Pocket ID health, users, OIDC clients, groups, API keys, and audit activity. |
 | [`@jamesakeech/spotify`](spotify/)                         | Read recent listening activity, top artists, and top tracks with OAuth helpers.   |
+| [`@jamesakeech/sparkyfitness`](sparkyfitness/)             | Log and query a self-hosted SparkyFitness diary.                                  |
 | [`@jamesakeech/technitium`](technitium/)                   | Manage Technitium DNS zones, records, filtering, backups, and clusters.           |
 
 ## Installation
