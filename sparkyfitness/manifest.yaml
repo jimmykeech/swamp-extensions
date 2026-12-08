@@ -1,0 +1,17 @@
+manifestVersion: 1
+name: "@jamesakeech/sparkyfitness"
+version: "2026.12.08.1"
+license: MIT
+description: "Log and query a self-hosted SparkyFitness diary. Food, exercise, water, and check-in rows are stored as swamp data. The API key is read from a vault."
+repository: https://github.com/jimmykeech/swamp-extensions
+paths:
+  base: manifest
+models:
+  - sparkyfitness.ts
+additionalFiles:
+  - README.md
+  - LICENSE
+labels:
+  - fitness
+  - health
+  - nutrition
