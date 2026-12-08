@@ -1,0 +1,16 @@
+manifestVersion: 1
+name: "@jamesakeech/grimmory-library"
+version: "2026.12.08.1"
+license: MIT
+description: Query a self-hosted Grimmory library. Books, reading progress, and shelves are stored as swamp data. The password is read from a vault.
+repository: https://github.com/jimmykeech/swamp-extensions
+paths:
+  base: manifest
+models:
+  - grimmory.ts
+additionalFiles:
+  - README.md
+  - LICENSE
+labels:
+  - books
+  - library
