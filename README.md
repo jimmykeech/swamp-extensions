@@ -13,6 +13,7 @@ Select an extension for setup, configuration, and usage.
 | [`@jamesakeech/audiobookshelf`](audiobookshelf/)           | Read libraries, listening progress, sessions, and statistics from Audiobookshelf. |
 | [`@jamesakeech/bootstrap`](bootstrap/)                     | Set up reviewed project architecture and isolated Swamp software factories.       |
 | [`@jamesakeech/dota-2`](dota-2/)                           | Read Dota 2 rank, win rate, matches, heroes, and peers from OpenDota.             |
+| [`@jamesakeech/deadlock`](deadlock/)                       | Read Deadlock player stats, recent matches, leaderboards, and population stats.   |
 | [`@jamesakeech/esxi`](esxi/)                               | Collect read-only VM inventory from standalone VMware ESXi hosts.                 |
 | [`@jamesakeech/fly`](fly/)                                 | Monitor Fly.io applications and machines, and take volume snapshots.              |
 | [`@jamesakeech/forgejo-code`](forgejo-code/)               | Read repository trees and source files through `@shrug/forgejo`.                  |
