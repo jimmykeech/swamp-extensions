@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jamesakeech/dawn-of-war-dark-crusade"
+version: "2026.12.10.1"
+license: MIT
+description: "Read Warhammer 40,000: Dawn of War — Dark Crusade multiplayer leaderboards from Relic's public community API (title dow1dc). No credentials."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+models:
+  - leaderboard.ts
+
+platforms: []
+
+labels:
+  - dawn-of-war
+  - leaderboard
+  - relic
+  - warhammer

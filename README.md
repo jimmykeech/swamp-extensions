@@ -12,6 +12,14 @@ Select an extension for setup, configuration, and usage.
 | [`@jamesakeech/ansible`](ansible/)                         | Check and apply existing Ansible playbooks with structured per-host results.      |
 | [`@jamesakeech/audiobookshelf`](audiobookshelf/)           | Read libraries, listening progress, sessions, and statistics from Audiobookshelf. |
 | [`@jamesakeech/bootstrap`](bootstrap/)                     | Set up reviewed project architecture and isolated Swamp software factories.       |
+| [`@jamesakeech/dawn-of-war`](dawn-of-war/)                 | Read original Dawn of War multiplayer leaderboards from Relic.                    |
+| [`@jamesakeech/dawn-of-war-2`](dawn-of-war-2/)             | Read Dawn of War II multiplayer leaderboards from Relic.                          |
+| [`@jamesakeech/dawn-of-war-2-chaos-rising`](dawn-of-war-2-chaos-rising/) | Read Dawn of War II: Chaos Rising leaderboards from Relic.              |
+| [`@jamesakeech/dawn-of-war-2-retribution`](dawn-of-war-2-retribution/) | Read Dawn of War II: Retribution leaderboards from Relic.                 |
+| [`@jamesakeech/dawn-of-war-dark-crusade`](dawn-of-war-dark-crusade/) | Read Dawn of War: Dark Crusade leaderboards from Relic.                    |
+| [`@jamesakeech/dawn-of-war-definitive-edition`](dawn-of-war-definitive-edition/) | Read Dawn of War: Definitive Edition leaderboards from Relic.   |
+| [`@jamesakeech/dawn-of-war-soulstorm`](dawn-of-war-soulstorm/) | Read Dawn of War: Soulstorm leaderboards from Relic.                          |
+| [`@jamesakeech/dawn-of-war-winter-assault`](dawn-of-war-winter-assault/) | Read Dawn of War: Winter Assault leaderboards from Relic.                |
 | [`@jamesakeech/esxi`](esxi/)                               | Collect read-only VM inventory from standalone VMware ESXi hosts.                 |
 | [`@jamesakeech/fly`](fly/)                                 | Monitor Fly.io applications and machines, and take volume snapshots.              |
 | [`@jamesakeech/forgejo-code`](forgejo-code/)               | Read repository trees and source files through `@shrug/forgejo`.                  |

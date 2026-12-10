@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jamesakeech/dawn-of-war-definitive-edition"
+version: "2026.12.10.1"
+license: MIT
+description: "Read Warhammer 40,000: Dawn of War — Definitive Edition multiplayer leaderboards from Relic's public community API (title dow1-de). No credentials."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+models:
+  - leaderboard.ts
+
+platforms: []
+
+labels:
+  - dawn-of-war
+  - leaderboard
+  - relic
+  - warhammer

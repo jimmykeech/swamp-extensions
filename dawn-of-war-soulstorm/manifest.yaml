@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jamesakeech/dawn-of-war-soulstorm"
+version: "2026.12.10.1"
+license: MIT
+description: "Read Warhammer 40,000: Dawn of War — Soulstorm multiplayer leaderboards from Relic's public community API (title dow1ss). No credentials."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+models:
+  - leaderboard.ts
+
+platforms: []
+
+labels:
+  - dawn-of-war
+  - leaderboard
+  - relic
+  - warhammer
