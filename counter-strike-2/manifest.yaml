@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jamesakeech/counter-strike-2"
+version: "2026.12.10.1"
+license: MIT
+description: "Read Counter-Strike 2 stats from the Steam Web API (app 730): current players, achievement rates, operation map playtime, matchmaking status, and a public profile's lifetime stats."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+models:
+  - counter_strike.ts
+
+platforms: []
+
+labels:
+  - counter-strike
+  - cs2
+  - steam
+  - stats
