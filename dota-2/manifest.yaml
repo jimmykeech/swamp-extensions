@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: "@jamesakeech/dota-2"
+version: "2026.12.10.1"
+license: MIT
+description: "Read Dota 2 player stats from OpenDota: rank, MMR, win rate, matches, heroes, and peers, plus the live player count from Steam."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+models:
+  - dota.ts
+
+platforms: []
+
+labels:
+  - dota
+  - dota-2
+  - opendota
+  - steam
+  - stats
