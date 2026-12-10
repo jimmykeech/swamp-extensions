@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jamesakeech/deadlock"
+version: "2026.12.10.1"
+license: MIT
+description: "Read Deadlock player stats, recent matches, leaderboards, and population stats from the community Deadlock API (api.deadlock-api.com). No credentials required."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+models:
+  - deadlock.ts
+
+platforms: []
+
+labels:
+  - deadlock
+  - valve
+  - stats
+  - leaderboard
