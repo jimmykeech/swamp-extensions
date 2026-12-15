@@ -362,9 +362,26 @@ export const HostSchema = z.object({
   cpuCores: z.number().optional(),
   cpuThreads: z.number().optional(),
   memoryBytes: z.number().optional(),
-  datastores: z.array(DatastoreSchema).default([]),
-  portGroups: z.array(z.string()).default([]),
-  physicalNics: z.array(PhysicalNicSchema).default([]),
+  /**
+   * Datastores from `esxcli storage filesystem list`. Null when that section
+   * failed; `[]` means the host reported none.
+   */
+  datastores: z.array(DatastoreSchema).nullable(),
+  /**
+   * Standard-switch port groups. Null when that section failed; `[]` means
+   * the host reported none.
+   */
+  portGroups: z.array(z.string()).nullable(),
+  /**
+   * Physical uplinks. Null when that section failed; `[]` means the host
+   * reported none.
+   */
+  physicalNics: z.array(PhysicalNicSchema).nullable(),
+  /**
+   * One message per esxcli section that produced no parseable output, so a
+   * failed collection is stored as a diagnostic rather than an empty list.
+   */
+  esxcliDiagnostics: z.array(z.string()).default([]),
   /** Guests registered on the host at collection time. */
   vmCount: z.number(),
   poweredOnCount: z.number(),

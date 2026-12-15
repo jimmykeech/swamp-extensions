@@ -28,7 +28,6 @@ import {
   assembleVm,
   autoStartKeys,
   discoverVmids,
-  esxcliDiagnostics,
 } from "./_lib/esxi/assemble.ts";
 import { EsxiError, runScript } from "./_lib/esxi/ssh.ts";
 import {
@@ -108,11 +107,16 @@ function instanceName(vmid: number, name: string): string {
 /** Model definition for standalone-ESXi guest inventory. */
 export const model = {
   type: "@jamesakeech/esxi/vm",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.12.16.1",
     description: "an empty VMX is not reported as a 1-vCPU BIOS guest",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "a failed esxcli section is recorded on the host instead of an empty inventory list",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
@@ -202,15 +206,6 @@ export const model = {
           );
         }
 
-        // An esxcli that returned nothing would otherwise surface as an empty
-        // `datastores: []`, which reads as "the host has none" rather than
-        // "the call failed". Say which, and what it said.
-        for (const problem of esxcliDiagnostics(sections)) {
-          ctx.logger.warning("host detail unavailable — {problem}", {
-            problem,
-          });
-        }
-
         const recordedAt = new Date().toISOString();
         const keys = autoStartKeys(sections);
         // Every guest is assembled, even when the caller filtered by name: the
@@ -249,6 +244,14 @@ export const model = {
         }
 
         const host = HostSchema.parse(assembleHost(sections, all, recordedAt));
+        // Failed esxcli sections live on the host record so they are not
+        // stored as empty lists. One bad section must not fail the inventory
+        // when the VM list was collected.
+        for (const problem of host.esxcliDiagnostics) {
+          ctx.logger.warning("host detail unavailable — {problem}", {
+            problem,
+          });
+        }
         ctx.logger.info(
           "{host}: {vms} guest(s), {on} powered on, {vcpu} vCPU, {mem} MiB",
           {

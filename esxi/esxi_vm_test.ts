@@ -39,7 +39,7 @@ import {
   resolveDiskPath,
 } from "./_lib/esxi/assemble.ts";
 import { buildArgv, buildEnv } from "./_lib/esxi/ssh.ts";
-import { TransportSchema, VmSchema } from "./_lib/esxi/schemas.ts";
+import { HostSchema, TransportSchema, VmSchema } from "./_lib/esxi/schemas.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -819,10 +819,11 @@ Deno.test("assembleHost reads spaced esxcli keys and totals the guests", () => {
   assertEquals(host.cpuCores, 12);
   assertEquals(host.memoryBytes, 137303654400);
   assertEquals(host.cpuModel, "Intel(R) Xeon(R) CPU E5-2620 0");
-  assertEquals(host.datastores[0].name, "datastore1");
-  assertEquals(host.physicalNics[0].macAddress, "aa:bb:cc:dd:ee:ff");
-  assertEquals(host.physicalNics[0].linkStatus, "Up");
+  assertEquals(host.datastores?.[0]?.name, "datastore1");
+  assertEquals(host.physicalNics?.[0]?.macAddress, "aa:bb:cc:dd:ee:ff");
+  assertEquals(host.physicalNics?.[0]?.linkStatus, "Up");
   assertEquals(host.portGroups, ["VM Network", "Management Network"]);
+  assertEquals(host.esxcliDiagnostics, []);
   assertEquals(host.vmCount, 1);
   assertEquals(host.poweredOnCount, 1);
   assertEquals(host.totalVcpus, 2);
@@ -832,8 +833,51 @@ Deno.test("assembleHost reads spaced esxcli keys and totals the guests", () => {
 Deno.test("assembleHost tolerates a host where every esxcli call failed", () => {
   const host = assembleHost(new Map(), [], "2026-07-31T12:00:00Z");
   assertEquals(host.hostname, "unknown");
-  assertEquals(host.datastores, []);
+  assertEquals(host.datastores, null);
+  assertEquals(host.portGroups, null);
+  assertEquals(host.physicalNics, null);
   assertEquals(host.vmCount, 0);
+  assertEquals(host.esxcliDiagnostics.some((p) => p.includes("no output")), true);
+});
+
+Deno.test("assembleHost records a failed esxcli section instead of an empty list", () => {
+  const sections = new Map<string, string>([
+    ["host.hostname", "esxi01.example.com"],
+    ["host.filesystems", "Unable to find requested formatter: json"],
+    ["host.portgroups", xml([])],
+    ["host.nics", ""],
+    [
+      "vm.3.summary",
+      SUMMARY,
+    ],
+  ]);
+  const vm = assembleVm(3, sections, new Set(), "2026-07-31T12:00:00Z");
+  const host = HostSchema.parse(
+    assembleHost(sections, [vm], "2026-07-31T12:00:00Z"),
+  );
+
+  // Failed sections are not stored as complete empty inventories.
+  assertEquals(host.datastores, null);
+  assertEquals(host.physicalNics, null);
+  // A genuinely empty successful section stays `[]`.
+  assertEquals(host.portGroups, []);
+  assertEquals(
+    host.esxcliDiagnostics.some((p) =>
+      p.includes("Unable to find requested formatter")
+    ),
+    true,
+  );
+  assertEquals(
+    host.esxcliDiagnostics.some((p) => p.includes("host.nics: no output")),
+    true,
+  );
+  assertEquals(
+    host.esxcliDiagnostics.some((p) => p.includes("host.portgroups")),
+    false,
+  );
+  // One failed esxcli section does not drop the collected VM list.
+  assertEquals(host.vmCount, 1);
+  assertEquals(host.hostname, "esxi01.example.com");
 });
 
 Deno.test("parseEsxcliXml types values by element and decodes entities", () => {
