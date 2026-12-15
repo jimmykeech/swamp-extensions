@@ -29,9 +29,13 @@ import { z } from "npm:zod@4";
 import { buildChange, type ChangeResult } from "./_lib/omada/change.ts";
 import type { OpenApiSession } from "./_lib/omada/client.ts";
 import {
+  type CollectionReadState,
   collectSite,
+  combineCollectionStates,
+  type KindReadStates,
   listSites,
   openSessions,
+  reconcileTrackedBaseline,
   type Sessions,
   type Warn,
 } from "./_lib/omada/collect.ts";
@@ -416,7 +420,12 @@ async function writeChange(
 /** Model definition for a single TP-Link Omada controller. */
 export const model = {
   type: "@jamesakeech/omada",
-  version: "2026.08.08.1",
+  version: "2026.12.16.1",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description: "A failed or skipped Omada collection is not drift",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     controller: {
@@ -605,6 +614,9 @@ export const model = {
           let ssidCount = 0;
           let poeTotal: number | null = null;
           const allDevices: Array<z.infer<typeof DeviceSchema>> = [];
+          const portStates: CollectionReadState[] = [];
+          const wanStates: CollectionReadState[] = [];
+          const ssidStates: CollectionReadState[] = [];
 
           for (const rawSite of rawSites) {
             const siteId = str(rawSite, "siteId", "id");
@@ -648,7 +660,11 @@ export const model = {
               });
             }
 
-            for (const entry of bundle.ports) {
+            portStates.push(bundle.ports.state);
+            wanStates.push(bundle.wans.state);
+            ssidStates.push(bundle.ssids.state);
+
+            for (const entry of bundle.ports.items) {
               const port = toSwitchPort(entry, site, p);
               pending.push({
                 spec: "switchPort",
@@ -666,7 +682,7 @@ export const model = {
               });
             }
 
-            for (const group of bundle.wans) {
+            for (const group of bundle.wans.items) {
               group.entries.forEach((entry, position) => {
                 const wan = toWan(entry, group.parent, site, p);
                 // A dual-WAN gateway whose builds omit `portName` would give
@@ -693,7 +709,7 @@ export const model = {
               });
             }
 
-            bundle.ssids.forEach(({ wlanId, entry }, position) => {
+            bundle.ssids.items.forEach(({ wlanId, entry }, position) => {
               const ssid = toSsid(entry, site, wlanId, p);
               ssidCount++;
               // Same hazard as WAN ports: an SSID list that carries no id
@@ -745,6 +761,31 @@ export const model = {
               current: item.body,
             }));
 
+          const kindStates: KindReadStates = {
+            device: "read",
+            site: "read",
+            switchPort: combineCollectionStates(portStates),
+            wan: combineCollectionStates(wanStates),
+            ssid: combineCollectionStates(ssidStates),
+          };
+
+          // Always load the previous baseline, even when drift detection is
+          // off: a skipped or failed collection must keep those instance
+          // names so the next sync does not treat them as newly appeared.
+          const previousController = await ctx.readResource("controller");
+          const previousNames = Array.isArray(
+              previousController?.trackedInstances,
+            )
+            ? (previousController.trackedInstances as unknown[])
+              .filter((n): n is string => typeof n === "string")
+            : [];
+          const { nextBaseline, retain } = reconcileTrackedBaseline(
+            previousNames,
+            tracked.map((t) => t.instanceName),
+            kindStates,
+          );
+          const retainSet = new Set(retain);
+
           let driftBody: DriftBody = {
             hasBaseline: false,
             changed: false,
@@ -757,18 +798,25 @@ export const model = {
             entries: [],
           };
           if (args.detectDrift) {
-            const previousController = await ctx.readResource("controller");
-            const previousNames = Array.isArray(
-                previousController?.trackedInstances,
-              )
-              ? (previousController.trackedInstances as unknown[])
-                .filter((n): n is string => typeof n === "string")
-              : [];
             driftBody = await buildDrift(
               tracked,
               previousNames,
               (name) => ctx.readResource(name),
             );
+            if (retainSet.size > 0) {
+              const disappeared = driftBody.disappeared.filter(
+                (name) => !retainSet.has(name),
+              );
+              const changeCount = driftBody.appeared.length +
+                disappeared.length + driftBody.entries.length;
+              driftBody = {
+                ...driftBody,
+                disappeared,
+                disappearedCount: disappeared.length,
+                changeCount,
+                changed: changeCount > 0,
+              };
+            }
           }
 
           // --- writes ---
@@ -819,7 +867,7 @@ export const model = {
             devicesNeedingUpgrade: needingUpgrade
               .map((d) => d.name || d.mac)
               .sort(),
-            trackedInstances: tracked.map((t) => t.instanceName).sort(),
+            trackedInstances: nextBaseline,
           };
           handles.push(
             await ctx.writeResource("controller", "controller", controllerBody),
