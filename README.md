@@ -20,6 +20,7 @@ Select an extension for setup, configuration, and usage.
 | [`@jamesakeech/hashicorp-vault`](hashicorp-vault/) | Read and write Vault/OpenBao KV secrets with rotating Agent token files. |
 | [`@jamesakeech/hardcover`](hardcover/)                     | Read Hardcover library, reading activity, and sessions.                           |
 | [`@jamesakeech/jellyfin-playback`](jellyfin-playback/)     | Read playback activity and watch history through `@keeb/jellyfin`.                |
+| [`@jamesakeech/kanidm`](kanidm/)                           | Configure Kanidm groups and OAuth2 clients, and attach an existing OpenBao OIDC policy. |
 | [`@jamesakeech/letterboxd`](letterboxd/)                   | Read film diary entries from a public Letterboxd RSS feed.                        |
 | [`@jamesakeech/mongodb-datastore`](mongodb-datastore/)     | Store shared repository data in MongoDB. Requires a replica set.                  |
 | [`@jamesakeech/nginx-proxy-manager`](nginx-proxy-manager/) | Manage proxy hosts, streams, access lists, and TLS certificates.                  |

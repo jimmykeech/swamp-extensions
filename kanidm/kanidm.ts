@@ -111,7 +111,7 @@ async function checked(
 
 export const model = {
   type: "@jamesakeech/kanidm",
-  version: "2026.12.16.3",
+  version: "2026.12.16.4",
   description: "Manage Kanidm groups and OAuth2 clients through the REST API",
   upgrades: [{
     toVersion: "2026.11.12.2",
@@ -132,6 +132,11 @@ export const model = {
     toVersion: "2026.12.16.3",
     description:
       "The README shows a runnable OpenBao OIDC method call. Global arguments unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.4",
+    description:
+      "The package declares MIT and ships LICENSE.md. Global arguments unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments,
