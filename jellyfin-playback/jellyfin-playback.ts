@@ -253,23 +253,26 @@ export const extension = {
           async function getSeriesProviders(seriesId: string) {
             const cached = seriesProviders.get(seriesId);
             if (cached) return cached;
-            let result = emptyProviders;
             try {
               const p = new URLSearchParams({
                 ids: seriesId,
                 Fields: "ProviderIds",
               });
               const resp = await fetch(`${url}/Items?${p}`, { headers: hdrs });
-              if (resp.ok) {
-                const d = await resp.json();
-                const series = (d.Items ?? [])[0];
-                if (series) result = pickProviderIds(series.ProviderIds);
-              }
+              if (!resp.ok) return emptyProviders;
+              const d = await resp.json();
+              const series = (d.Items ?? [])[0];
+              // Only cache a lookup that actually found the series. Failures
+              // (network, non-ok, empty Items) must not stick, so a later
+              // episode of the same show can retry.
+              if (!series) return emptyProviders;
+              const result = pickProviderIds(series.ProviderIds);
+              seriesProviders.set(seriesId, result);
+              return result;
             } catch (_e) {
               // Best-effort — a failed lookup just leaves the series ids null.
+              return emptyProviders;
             }
-            seriesProviders.set(seriesId, result);
-            return result;
           }
 
           for (const user of users) {
