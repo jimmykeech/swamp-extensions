@@ -567,8 +567,19 @@ export const extension = {
         let budgetHit = false;
         let cursor = 0;
 
+        /** Reserve `n` bytes on the single running total, or mark the budget spent. */
+        const reserveBytes = (n: number): boolean => {
+          if (totalBytes + n > args.max_total_bytes) {
+            budgetHit = true;
+            return false;
+          }
+          totalBytes += n;
+          return true;
+        };
+
         const worker = async () => {
           while (true) {
+            // Claim the next path only while the running total still has room.
             if (budgetHit) return;
             const index = cursor++;
             if (index >= selected.length) return;
@@ -598,21 +609,20 @@ export const extension = {
               });
               continue;
             }
-            if (totalBytes + bytes.length > args.max_total_bytes) {
-              budgetHit = true;
+            // Take this file only after reserving its size under one running total.
+            if (!reserveBytes(bytes.length)) {
               skipped.push({
                 path: entry.path,
                 size: bytes.length,
                 reason: "over_budget",
               });
-              return;
+              continue;
             }
 
             const { content, truncated } = decodeCapped(
               bytes,
               args.max_file_bytes,
             );
-            totalBytes += content.length;
             files.push({
               path: entry.path,
               sha: entry.sha,
@@ -629,6 +639,17 @@ export const extension = {
             worker,
           ),
         );
+
+        // Workers that see budgetHit stop claiming, so leftover selected
+        // paths never reach files or skipped unless we mark them here.
+        for (let i = cursor; i < selected.length; i++) {
+          budgetHit = true;
+          skipped.push({
+            path: selected[i].path,
+            size: selected[i].size ?? 0,
+            reason: "over_budget",
+          });
+        }
 
         // Restore tree order so the snapshot reads like the repo, not the queue.
         // Codepoint order, not localeCompare: locale-dependent sorting would

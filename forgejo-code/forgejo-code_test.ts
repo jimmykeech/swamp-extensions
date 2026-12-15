@@ -706,6 +706,53 @@ Deno.test("snapshot_code: max_total_bytes stops the run and flags truncation", a
   );
 });
 
+Deno.test("snapshot_code: max_total_bytes holds when concurrency is greater than 1", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  // Eight equal files, six workers. Each body is 10× U+00E9 (UTF-8: 2 bytes,
+  // JS string length: 1). Counting content.length would store five files
+  // (50 code units) while keeping 100 bytes of content.
+  const blobs: Blob[] = Array.from({ length: 8 }, (_, i) => ({
+    path: `f${String(i).padStart(2, "0")}.tf`,
+    body: "é".repeat(10),
+  }));
+  await withFetch(repoRouter(blobs), async () => {
+    await methods.snapshot_code.execute(
+      parseArgs("snapshot_code", {
+        owner: "o",
+        repo: "r",
+        max_total_bytes: 50,
+        concurrency: 6,
+      }),
+      context,
+    );
+  });
+  const data = dataOf(getWrittenResources()[0]);
+  assert(data.totalBytes <= 50, "budget must never be exceeded");
+  assertEquals(
+    data.totalBytes,
+    data.files.reduce((n: number, f: { size: number }) => n + f.size, 0),
+  );
+  assertEquals(data.fileCount, 2);
+  assertEquals(data.truncated, true);
+  const accounted = new Set([
+    ...data.files.map((f: { path: string }) => f.path),
+    ...data.skipped.map((s: { path: string }) => s.path),
+  ]);
+  for (const blob of blobs) {
+    assert(
+      accounted.has(blob.path),
+      `${blob.path} missing from files and skipped`,
+    );
+  }
+  assertEquals(
+    data.skipped.filter((s: { reason: string }) => s.reason === "over_budget")
+      .length,
+    6,
+  );
+});
+
 Deno.test("snapshot_code: truncates individual files at max_file_bytes", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
