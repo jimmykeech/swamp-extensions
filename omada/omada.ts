@@ -420,10 +420,15 @@ async function writeChange(
 /** Model definition for a single TP-Link Omada controller. */
 export const model = {
   type: "@jamesakeech/omada",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description: "A failed or skipped Omada collection is not drift",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "Web login credentials only set webApiAvailable; they do not add inventory reads",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
