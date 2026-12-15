@@ -267,10 +267,10 @@ export const VmSchema = z.object({
   guestOsName: z.string().optional(),
   /** Virtual hardware version — caps which Proxmox machine types work. */
   hardwareVersion: z.string().optional(),
-  /** `bios` or `efi`. Mismatching this on the target is the classic no-boot. */
+  /** `bios` or `efi`. Unset when the vmx was empty or unreadable. */
   firmware: z.string().optional(),
-  /** True when the guest boots UEFI with Secure Boot enforced. */
-  secureBoot: z.boolean().default(false),
+  /** True when the guest boots UEFI with Secure Boot enforced. Unset when unread. */
+  secureBoot: z.boolean().optional(),
   numVcpus: z.number().optional(),
   coresPerSocket: z.number().optional(),
   memoryMib: z.number().optional(),

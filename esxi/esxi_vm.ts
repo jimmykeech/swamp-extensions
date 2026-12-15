@@ -108,8 +108,13 @@ function instanceName(vmid: number, name: string): string {
 /** Model definition for standalone-ESXi guest inventory. */
 export const model = {
   type: "@jamesakeech/esxi/vm",
-  version: "2026.07.31.3",
+  version: "2026.12.16.1",
   globalArguments: GlobalArgsSchema,
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description: "an empty VMX is not reported as a 1-vCPU BIOS guest",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   resources: {
     vm: {
       description:

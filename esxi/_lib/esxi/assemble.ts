@@ -242,9 +242,12 @@ export function assembleVm(
   const summary = sections.get(`vm.${vmid}.summary`) ?? "";
   const vmxPath = sections.get(`vm.${vmid}.vmxpath`) || undefined;
   const vmx = parseVmx(sections.get(`vm.${vmid}.vmx`));
+  const vmxEmpty = Object.keys(vmx).length === 0;
   const warnings: string[] = [];
 
-  if (vmxPath === undefined) {
+  // A missing path and a failed `cat` (empty body) look the same downstream:
+  // no hardware keys. Warn for both rather than inventing BIOS / 1 vCPU.
+  if (vmxPath === undefined || vmxEmpty) {
     warnings.push(
       "vmx could not be located or read — hardware detail is incomplete",
     );
@@ -310,8 +313,12 @@ export function assembleVm(
         "decision, it is not a copyable file",
     );
   }
-  const firmware = (vmx["firmware"] ?? "bios").toLowerCase();
-  const secureBoot = vmxBool(vmx["uefi.secureboot.enabled"]);
+  const firmware = vmxEmpty
+    ? undefined
+    : (vmx["firmware"] ?? "bios").toLowerCase();
+  const secureBoot = vmxEmpty
+    ? undefined
+    : vmxBool(vmx["uefi.secureboot.enabled"]);
   if (secureBoot) {
     warnings.push(
       "Secure Boot is enforced — the target must present a matching UEFI " +
@@ -361,7 +368,7 @@ export function assembleVm(
     hardwareVersion: vmx["virtualhw.version"],
     firmware,
     secureBoot,
-    numVcpus: num(vmx["numvcpus"]) ?? 1,
+    numVcpus: vmxEmpty ? undefined : (num(vmx["numvcpus"]) ?? 1),
     coresPerSocket: num(vmx["cpuid.corespersocket"]),
     memoryMib: num(vmx["memsize"]),
     biosUuid: vmx["uuid.bios"],

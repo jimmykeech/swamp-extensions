@@ -712,6 +712,30 @@ Deno.test("assembleVm degrades gracefully when the vmx could not be read", () =>
   assertEquals(vm.warnings.some((w) => w.includes("vmx")), true);
 });
 
+Deno.test("assembleVm leaves firmware and vCPUs unset for an empty vmx", () => {
+  const sections = new Map<string, string>([
+    ["vm.9.summary", SUMMARY],
+    ["vm.9.vmxpath", "/vmfs/volumes/datastore1/web01/web01.vmx"],
+    ["vm.9.vmx", ""],
+  ]);
+  const vm = VmSchema.parse(
+    assembleVm(9, sections, new Set(), "2026-07-31T12:00:00Z"),
+  );
+  // A failed `cat` must not look like a 1-vCPU BIOS guest in host totals.
+  assertEquals(vm.firmware, undefined);
+  assertEquals(vm.secureBoot, undefined);
+  assertEquals(vm.numVcpus, undefined);
+  assertEquals(vm.rawVmx, {});
+  assertEquals(
+    vm.warnings.some((w) =>
+      w.includes("vmx could not be located or read — hardware detail is incomplete")
+    ),
+    true,
+  );
+  const host = assembleHost(new Map(), [vm], "2026-07-31T12:00:00Z");
+  assertEquals(host.totalVcpus, 0);
+});
+
 Deno.test("assembleHost reads spaced esxcli keys and totals the guests", () => {
   const sections = new Map<string, string>([
     ["host.hostname", "esxi01.example.com"],
