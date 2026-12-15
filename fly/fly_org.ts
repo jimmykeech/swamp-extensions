@@ -145,7 +145,7 @@ async function listApps(ctx: ExecContext): Promise<RawApp[]> {
 /** Model definition for discovering and monitoring all apps in a Fly org. */
 export const model = {
   type: "@jamesakeech/fly/org",
-  version: "2026.07.01.3",
+  version: "2026.12.16.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     "app": {

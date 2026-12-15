@@ -149,27 +149,52 @@ Deno.test("volumes: disk usage is null when block stats are absent", async () =>
   assertEquals(d.usedPercent, null);
 });
 
+const EVENTS = [
+  { type: "start", status: "started", source: "flyd", timestamp: 1000 },
+  { type: "start", status: "started", source: "flyd", timestamp: 2000 },
+  {
+    type: "exit",
+    status: "stopped",
+    source: "flyd",
+    timestamp: 3000,
+    request: { exit_event: { exit_code: 137, oom_killed: true } },
+  },
+];
+
+/** Route machines list vs GET /machines/{id}/events?limit=50. */
+function eventsFetch(
+  eventsByMachine: Record<string, unknown[]>,
+  machines: unknown[] = [MACHINE],
+): (url: string) => RouteResult {
+  return (url) => {
+    const match = url.match(/\/machines\/([^/?]+)\/events(?:\?(.*))?$/);
+    if (match) {
+      return { body: eventsByMachine[decodeURIComponent(match[1])] ?? [] };
+    }
+    if (url.endsWith("/machines") || url.includes("/machines?")) {
+      return { body: machines };
+    }
+    return { body: [] };
+  };
+}
+
 Deno.test("events: summarizes starts, exits, and OOM kills per machine", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
-  const machine = {
-    ...MACHINE,
-    events: [
-      { type: "start", status: "started", source: "flyd", timestamp: 1000 },
-      { type: "start", status: "started", source: "flyd", timestamp: 2000 },
-      {
-        type: "exit",
-        status: "stopped",
-        source: "flyd",
-        timestamp: 3000,
-        request: { exit_event: { exit_code: 137, oom_killed: true } },
-      },
-    ],
-  };
-  await withFetch(() => ({ body: [machine] }), async () => {
+  let eventsUrl = "";
+  await withFetch((url) => {
+    if (url.includes("/events")) eventsUrl = url;
+    return eventsFetch({
+      m1: EVENTS,
+    })(url);
+  }, async () => {
     await methods.events.execute({}, context);
   });
+  assertEquals(
+    eventsUrl,
+    `${BASE}/apps/demo-app/machines/m1/events?limit=50`,
+  );
   const written = getWrittenResources();
   assertEquals(written.length, 1);
   assertEquals(written[0].specName, "machineEvents");
@@ -187,17 +212,61 @@ Deno.test("events: summarizes starts, exits, and OOM kills per machine", async (
   assertEquals((d as any).recentEvents[0].type, "exit");
 });
 
+Deno.test("events: ignores events embedded in the machines list", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const machine = {
+    ...MACHINE,
+    events: [
+      { type: "start", status: "started", source: "flyd", timestamp: 1 },
+    ],
+  };
+  await withFetch(
+    eventsFetch({ m1: EVENTS }, [machine]),
+    async () => {
+      await methods.events.execute({}, context);
+    },
+  );
+  const d = getWrittenResources()[0].data;
+  assertEquals(d.eventCount, 3);
+  assertEquals(d.exitCount, 1);
+});
+
 Deno.test("events: machine with no events records zero counts", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
-  await withFetch(() => ({ body: [MACHINE] }), async () => {
+  await withFetch(eventsFetch({ m1: [] }), async () => {
     await methods.events.execute({}, context);
   });
   const d = getWrittenResources()[0].data;
   assertEquals(d.eventCount, 0);
   assertEquals(d.startCount, 0);
   assertEquals(d.lastExitCode, null);
+  assertEquals(d.truncated, false);
+});
+
+Deno.test("events: truncated when the events page length equals the limit", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const page = Array.from({ length: 50 }, (_, i) => ({
+    type: i % 2 === 0 ? "start" : "exit",
+    status: i % 2 === 0 ? "started" : "stopped",
+    source: "flyd",
+    timestamp: i + 1,
+  }));
+  await withFetch(eventsFetch({ m1: page }), async () => {
+    await methods.events.execute({}, context);
+  });
+  const d = getWrittenResources()[0].data;
+  assertEquals(d.eventCount, 50);
+  assertEquals(d.truncated, true);
+  assertEquals(d.startCount, 25);
+  assertEquals(d.exitCount, 25);
+  // deno-lint-ignore no-explicit-any
+  assertEquals((d as any).recentEvents.length, 20);
 });
 
 Deno.test("snapshots: fans out over volumes", async () => {

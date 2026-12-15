@@ -211,7 +211,6 @@ type RawMachine = {
   updated_at?: string;
   config?: { image?: string };
   checks?: Array<{ name?: string; status?: string; output?: string }>;
-  events?: RawEvent[];
 };
 
 /** Raw volume shape (subset) returned by the Fly Machines API. */
@@ -351,7 +350,7 @@ function normalizeEvent(
 /** Model definition for monitoring a Fly.io app and snapshotting its volumes. */
 export const model = {
   type: "@jamesakeech/fly/app",
-  version: "2026.07.01.3",
+  version: "2026.12.16.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     "status": {
@@ -492,16 +491,20 @@ export const model = {
         const { appName, apiToken, apiBaseUrl } = ctx.globalArgs;
         ctx.logger?.info("Fetching machine events for {app}", { app: appName });
         const fetchedAt = new Date().toISOString();
-        const raw = await flyGet<RawMachine[]>(
-          apiBaseUrl,
-          apiToken,
-          `/apps/${encodeURIComponent(appName)}/machines`,
-        );
+        const machines = await listMachines(ctx);
+        const EVENT_LIMIT = 50;
         const MAX_RECENT = 20;
         const handles: DataHandle[] = [];
-        for (const m of raw) {
+        for (const m of machines) {
+          const rawEvents = await flyGet<RawEvent[]>(
+            apiBaseUrl,
+            apiToken,
+            `/apps/${encodeURIComponent(appName)}/machines/${
+              encodeURIComponent(m.id)
+            }/events?limit=${EVENT_LIMIT}`,
+          );
           // Newest first, so recentEvents and "last exit" are the latest.
-          const events = (m.events ?? []).map(normalizeEvent).sort((a, b) =>
+          const events = (rawEvents ?? []).map(normalizeEvent).sort((a, b) =>
             b.ms - a.ms
           );
           const lastExit = events.find((e) => e.type === "exit");
@@ -509,12 +512,12 @@ export const model = {
             { ms: _ms, ...rest },
           ) => rest);
           const record: z.infer<typeof MachineEventsSchema> = {
-            machineId: m.id ?? "",
-            machineName: m.name ?? "",
-            state: m.state ?? "unknown",
+            machineId: m.id,
+            machineName: m.name,
+            state: m.state,
             fetchedAt,
             eventCount: events.length,
-            truncated: events.length > recentEvents.length,
+            truncated: events.length === EVENT_LIMIT,
             startCount: events.filter((e) => e.type === "start").length,
             exitCount: events.filter((e) => e.type === "exit").length,
             oomKills: events.filter((e) => e.oomKilled === true).length,
@@ -523,7 +526,7 @@ export const model = {
             recentEvents,
           };
           handles.push(
-            await ctx.writeResource("machineEvents", m.id ?? "unknown", record),
+            await ctx.writeResource("machineEvents", m.id || "unknown", record),
           );
         }
         ctx.logger?.info("Recorded events for {count} machine(s)", {
