@@ -44,6 +44,7 @@ import {
   SearchArgs,
   SearchReceipt,
   type SearchReceiptRecord,
+  searchPageTruncated,
   waterBody,
   WaterIntake,
   waterRecord,
@@ -332,13 +333,15 @@ async function searchCatalog<T extends { id: string }>(
     return record ? [record] : [];
   });
   const kept = matches.slice(0, limit);
+  const sentLimit = kind === "food" ? limit : undefined;
   const receipt = SearchReceipt.parse({
     kind,
     query,
     fetchedAt: new Date().toISOString(),
     count: kept.length,
     returned: rows.length,
-    truncated: matches.length > kept.length,
+    truncated: matches.length > kept.length ||
+      searchPageTruncated(rows.length, limit, sentLimit, response.body),
     ids: kept.map((item) => item.id),
   });
   const handles = [
@@ -431,7 +434,12 @@ async function deleteExerciseEntry(
 /** Model for the signed-in user's SparkyFitness diary. */
 export const model = {
   type: "@jamesakeech/sparkyfitness",
-  version: "2026.12.08.1",
+  version: "2026.12.16.1",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description: "A full food-search page is marked truncated",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgs,
   resources: {
     foodEntry: {
