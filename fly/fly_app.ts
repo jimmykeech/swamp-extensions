@@ -350,7 +350,7 @@ function normalizeEvent(
 /** Model definition for monitoring a Fly.io app and snapshotting its volumes. */
 export const model = {
   type: "@jamesakeech/fly/app",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   globalArguments: GlobalArgsSchema,
   resources: {
     "status": {
@@ -546,7 +546,9 @@ export const model = {
         ctx.logger?.info("Listing snapshots for {app}", { app: appName });
         const fetchedAt = new Date().toISOString();
         const volumes = await listVolumes(ctx, fetchedAt);
-        const handles: DataHandle[] = [];
+        // Fetch every volume first. A later HTTP error must not leave a mix of
+        // new and previous snapshot resources.
+        const records: z.infer<typeof SnapshotSchema>[] = [];
         for (const v of volumes) {
           const raw = await flyGet<RawSnapshot[]>(
             apiBaseUrl,
@@ -556,9 +558,8 @@ export const model = {
             }/snapshots`,
           );
           for (const s of raw) {
-            const id = s.id ?? "";
-            const record: z.infer<typeof SnapshotSchema> = {
-              id,
+            records.push({
+              id: s.id ?? "",
               volumeId: v.id,
               volumeName: v.name,
               status: s.status ?? "unknown",
@@ -567,9 +568,12 @@ export const model = {
               retentionDays: s.retention_days ?? null,
               createdAt: s.created_at ?? "",
               fetchedAt,
-            };
-            handles.push(await ctx.writeResource("snapshot", id, record));
+            });
           }
+        }
+        const handles: DataHandle[] = [];
+        for (const record of records) {
+          handles.push(await ctx.writeResource("snapshot", record.id, record));
         }
         ctx.logger?.info("Recorded {count} snapshot(s)", {
           count: handles.length,

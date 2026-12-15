@@ -273,19 +273,45 @@ Deno.test("snapshots: fans out over volumes", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
+  const vols = [VOLUME, { ...VOLUME, id: "vol_2", name: "other" }];
   await withFetch((url) => {
-    if (url.endsWith("/snapshots")) return { body: [SNAPSHOT] };
-    return { body: [VOLUME] }; // /volumes
+    if (url.endsWith("/vol_1/snapshots")) return { body: [SNAPSHOT] };
+    if (url.endsWith("/vol_2/snapshots")) {
+      return { body: [{ ...SNAPSHOT, id: "snap_2" }] };
+    }
+    return { body: vols }; // /volumes
   }, async () => {
     await methods.snapshots.execute({}, context);
   });
   const written = getWrittenResources();
-  assertEquals(written.length, 1);
+  assertEquals(written.length, 2);
   assertEquals(written[0].specName, "snapshot");
   assertEquals(written[0].name, "snap_1");
   assertEquals(written[0].data.volumeId, "vol_1");
   assertEquals(written[0].data.volumeName, "nervetrack_data");
   assertEquals(written[0].data.retentionDays, 5);
+  assertEquals(written[1].name, "snap_2");
+  assertEquals(written[1].data.volumeId, "vol_2");
+  assertEquals(written[1].data.volumeName, "other");
+});
+
+Deno.test("snapshots: later volume HTTP error writes nothing", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const vols = [VOLUME, { ...VOLUME, id: "vol_2" }];
+  await withFetch((url) => {
+    if (url.endsWith("/vol_1/snapshots")) return { body: [SNAPSHOT] };
+    if (url.endsWith("/vol_2/snapshots")) return { status: 500, body: "boom" };
+    return { body: vols };
+  }, async () => {
+    await assertRejects(
+      () => methods.snapshots.execute({}, context),
+      Error,
+      "HTTP 500",
+    );
+  });
+  assertEquals(getWrittenResources().length, 0);
 });
 
 Deno.test("snapshot: creates for a specific volumeId", async () => {
