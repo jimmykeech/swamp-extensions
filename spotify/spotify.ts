@@ -310,7 +310,7 @@ const TIME_RANGES = ["short_term", "medium_term", "long_term"] as const;
 /** Model definition for monitoring a user's Spotify listening activity. */
 export const model = {
   type: "@jamesakeech/spotify",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -320,6 +320,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "The README stores Spotify secrets from shell variables. Global arguments unchanged",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: GlobalArgsSchema,
