@@ -267,6 +267,25 @@ async function upsert(
 }
 
 /**
+ * Current proxy host for an apply, or null when this run will create.
+ *
+ * Update must start from the live record so omitted `locations`,
+ * `advancedConfig`, `http2Support` and `certificateId` stay as they are on
+ * the server instead of being reset to create defaults.
+ */
+async function readExistingProxyHost(
+  client: NpmClient,
+  args: z.infer<typeof ApplyProxyHostArgsSchema>,
+): Promise<Raw | null> {
+  const path = KIND_PATHS.proxyHost;
+  if (args.id !== undefined && args.id > 0) {
+    return await client.request<Raw>("GET", `${path}/${args.id}`);
+  }
+  const listed = await client.request<Raw[]>("GET", path);
+  return findByDomains(Array.isArray(listed) ? listed : [], args.domainNames);
+}
+
+/**
  * Bring a host's enabled state in line with what was asked for.
  *
  * NPM ignores `enabled` on the object body and only honours the dedicated
@@ -325,11 +344,17 @@ async function listKind(
 /** Model definition for a single Nginx Proxy Manager instance. */
 export const model = {
   type: "@jamesakeech/nginx-proxy-manager",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
       "enable/disable failures fail the apply. Global arguments unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "re-applying a proxy host does not reset omitted locations, HTTP/2, " +
+      "advanced config, or certificate. Global arguments unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: GlobalArgsSchema,
@@ -586,7 +611,12 @@ export const model = {
         const performedAt = new Date().toISOString();
         const p = provenance(ctx.globalArgs, performedAt);
 
-        if (args.sslForced && args.certificateId === 0) {
+        const current = await readExistingProxyHost(client, args);
+        const certificateId = args.certificateId ??
+          (typeof current?.certificate_id === "number"
+            ? current.certificate_id
+            : 0);
+        if (args.sslForced && certificateId === 0) {
           throw new Error(
             "sslForced requires a certificate — set certificateId, or run " +
               "requestCertificate for these domains first",
@@ -596,9 +626,9 @@ export const model = {
         const { id, action, record } = await upsert(
           client,
           "proxyHost",
-          args.id,
+          current ? recordId(current) : 0,
           (records) => findByDomains(records, args.domainNames),
-          proxyHostBody(args),
+          proxyHostBody(args, current),
         );
         await reconcileEnabled(
           client,
