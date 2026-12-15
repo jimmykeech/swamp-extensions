@@ -275,6 +275,7 @@ type RawListeningSession = {
     deviceType?: string;
     osName?: string;
     browserName?: string;
+    browserVersion?: string;
     clientName?: string;
   };
 };
@@ -342,7 +343,7 @@ async function listLibraryItems(
 /** Model definition for monitoring an Audiobookshelf server. */
 export const model = {
   type: "@jamesakeech/audiobookshelf",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [
     {
       toVersion: "2026.12.16.1",
@@ -352,6 +353,11 @@ export const model = {
     {
       toVersion: "2026.12.16.2",
       description: "an items run fails when any library cannot be read",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.3",
+      description: "listening-session device includes the browser name",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -597,9 +603,14 @@ export const model = {
         const handles: DataHandle[] = [];
         for (const s of sessions) {
           const id = s.id ?? "";
+          const browser = s.deviceInfo
+            ? [s.deviceInfo.browserName, s.deviceInfo.browserVersion]
+              .filter(Boolean).join(" ")
+            : "";
           const device = s.deviceInfo
             ? [
               s.deviceInfo.clientName,
+              browser,
               s.deviceInfo.deviceType,
               s.deviceInfo.osName,
             ]

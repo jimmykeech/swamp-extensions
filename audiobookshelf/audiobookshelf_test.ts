@@ -328,6 +328,41 @@ Deno.test("sessions: requests the given limit and maps device info", async () =>
   assertEquals(written[0].data.truncated, false);
 });
 
+Deno.test("sessions: maps browserName into device when clientName is empty", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const browserSession = {
+    ...SESSION,
+    id: "sess_ff",
+    deviceInfo: {
+      browserName: "Firefox",
+      osName: "Linux",
+    },
+  };
+  const browserVersionSession = {
+    ...SESSION,
+    id: "sess_ff_ver",
+    deviceInfo: {
+      browserName: "Firefox",
+      browserVersion: "131.0",
+      osName: "Linux",
+    },
+  };
+  await withFetch(
+    () => ({
+      body: { sessions: [browserSession, browserVersionSession], total: 2 },
+    }),
+    async () => {
+      await methods.sessions.execute({ limit: 50 }, context);
+    },
+  );
+  const written = getWrittenResources();
+  assertEquals(written.length, 2);
+  assertEquals(written[0].data.device, "Firefox / Linux");
+  assertEquals(written[1].data.device, "Firefox 131.0 / Linux");
+});
+
 Deno.test("sessions: marks truncated when the server reports more than the limit fetched", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
