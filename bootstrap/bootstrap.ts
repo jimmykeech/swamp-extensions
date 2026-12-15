@@ -459,7 +459,7 @@ async function verifyInputs(
 /** Bootstrap controller. Keep exactly one instance per project repository. */
 export const model = {
   type: "@jamesakeech/bootstrap",
-  version: "2026.09.06.6",
+  version: "2026.12.16.1",
   upgrades: [{
     toVersion: "2026.09.06.2",
     description:
@@ -484,6 +484,11 @@ export const model = {
     toVersion: "2026.09.06.6",
     description:
       "Add optional project factory customization; preserve specPath arguments and accepted templates.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.1",
+    description:
+      "The README describes this version's API; preserve specPath arguments and accepted baselines.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   reports: ["@jamesakeech/bootstrap/readiness"],

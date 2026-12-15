@@ -8,12 +8,8 @@ baseline and the item's source digest.
 The agent writes the project documents and drives the workflow. Bootstrap uses
 `@swamp/software-factory`; it does not run coding agents itself.
 
-This checkout contains the older Bootstrap implementation. The **Optional
-factory features** section describes the newer published package based on
-**2026.09.11.1**, including `bootstrap-agent`; those features are absent from
-this checkout. Install the published extension to use them. References to
-agent-policy and delivery guidance refer to installed skills, not files in this
-checkout.
+This package implements the methods and fields below. A later published line
+adds factory features that are not in this release.
 
 ## Setup
 
@@ -73,8 +69,7 @@ import context → plan → plan review → implement → verify → code review
 Factory customization can add stage instructions, skills, sequential specialist
 reviews, checks, and approval gates. It cannot remove or reorder required
 stages, replace them with executable definitions, or bypass review and
-verification. Reviews are interactive by default; explicit dispatch selects an
-independent reviewer.
+verification. Additional reviews are sequential passes by the active driver.
 
 ## Configuration
 
@@ -104,6 +99,26 @@ and skill discovery.
 The agent writes an acceptance pointer to `docs/bootstrap/baseline.json` and a
 separate validation transcript. Both stay outside the baseline document
 inventory to avoid including their own digest.
+
+Optional `factory` customizes the default lifecycle. Omit it to keep the
+previous template. For new onboarding, record `{"base":"bootstrap-default"}`
+when the user keeps the unchanged base.
+
+Supported fields:
+
+- `factory.stages`: up to four entries, one each for `planning`, `plan-review`,
+  `implementing`, or `code-review`. Each needs `instructions`, `skills`, or
+  both. Instructions supplement the base contract; they do not replace it.
+- `factory.reviews`: up to eight additional read-only review passes. Each has a
+  unique lowercase hyphenated `id`, `after` set to `plan-review` or
+  `code-review`, and concrete `instructions`. Optional `skills` add specialist
+  guidance. Optional `requireApproval: true` adds a human gate. Reviews at each
+  insertion point run in listed order on the active driver.
+
+`spec.skills` load at every interactive stage. Stage and review `skills` load
+only for that stage. Changing an accepted factory requires a new checked,
+preview-validated, accepted baseline. New items receive that template; existing
+items keep their pinned template.
 
 ## Controller methods
 
@@ -145,47 +160,9 @@ creates definitions through the Swamp CLI and preserves its allocated IDs.
 These are routing signals for the agent. The CLI does not conduct an interview,
 and `ready-for-check` does not mean validation or acceptance has passed.
 
-## Optional factory features
-
-The published package includes these features. Use the installed `bootstrap`
-skill's factory-design, agent-policy, and delivery references for exact schemas
-and evidence contracts.
-
-- **Independent and conditional reviews:** Review `execution` with
-  `mode: "dispatch"` and a `skill` selects one independent reviewer and requires
-  fresh completion evidence. Additional code reviews can use `when` for recorded
-  path/impact assessment. Skipped reviews retain applicable approval
-  requirements.
-- **Fast lane:** `factory.fastLane` skips planning while retaining verification
-  and final-approval policy. Intake requires a human `selection` with `lane`,
-  `actor`, `reference`, and `reason`. Escalation returns the same run to
-  standard planning and retains findings and history. Use controller `intake`
-  directly for `selection`; the bundled intake workflow does not expose that
-  input.
-- **Stage models:** `agentPolicyPath` selects project-relative JSON with
-  required `defaults.model` and `defaults.reasoningEffort`, plus fieldwise
-  `stages` overrides. The driver launches one fresh agent per policy-enabled
-  stage with pinned settings and records execution evidence. The
-  `bootstrap-agent` skill handles delegated planning, implementation, and
-  reviews; workers return results without mutating factory state. Unsupported
-  host settings block execution without fallback. Host/model identity remains an
-  attestation, not independent proof.
-- **Protected delivery:** `factory.delivery` with `mode: "codex"`, `modelName`,
-  and optional `instructions` adds `awaiting-approval → delivering → shipped`.
-  It needs an external coordinator, a committed and verified `headSha`, and
-  explicit human approval bound to the exact delivery subject. The workspace
-  must be its Git worktree root. Covered source must match raw HEAD filenames
-  and bytes; dirty, staged, untracked, or ignored covered files are rejected.
-  Shipment needs merge evidence, applicable release and acceptance evidence, and
-  confirmed item closure. Repository-only delivery needs no invented deployment.
-  Bootstrap validates receipt consistency; the coordinator performs external
-  operations and obtains provider readbacks. Incomplete or synthetic receipts
-  cannot ship.
-
-Policy selection does not approve an individual delivery. New policies require
-validated baseline acceptance; existing items retain their pinned configuration.
-Validate a real host-driven invocation before accepting reviewer or stage-model
-execution. Bootstrap is not an unattended inference service.
+`intake` takes `reference`, optional `provider` (default `local`), and optional
+`workspace` (default `.`). Resume an existing item with the same identity; do
+not rebind its workspace.
 
 ## Limits and safety
 
@@ -200,8 +177,7 @@ execution. Bootstrap is not an unattended inference service.
   migration, unrestricted graph editing, and history reset are not supported.
 - Use one controller per repository. Workspaces must already exist inside it and
   contain the pinned baseline files. Concurrent items need non-overlapping
-  workspaces. Bootstrap does not create worktrees or a `swamp serve` server. The
-  native agent coordinates any configured worker dispatch.
+  workspaces. Bootstrap does not create worktrees or a `swamp serve` server.
 - Local intake needs no tracker. Remote intake uses an existing integration's
   read method, invoked by the agent. Bootstrap does not poll or update tracker
   state.
@@ -247,5 +223,3 @@ BOOTSTRAP_SMOKE_REPO=/absolute/path/to/bootstrap-smoke.fixture \
 The smoke test writes documents, two workspaces, definitions, and run data in
 the fixture. It does not publish or change a tracker. Never use a working
 project as the fixture.
-
-These tests cover this checkout, not newer published-only features.
