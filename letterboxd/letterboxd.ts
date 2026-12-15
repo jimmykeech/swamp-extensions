@@ -131,6 +131,21 @@ function watchIdFromGuid(guid: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/**
+ * RSS pubDate as ISO-8601. Missing dates fall back to `fallback`. Present but
+ * unparseable returns null so the caller can skip that watch instead of
+ * throwing after earlier watches in the same run.
+ */
+function publishedAtFromPubDate(
+  pubDate: string | undefined,
+  fallback: string,
+): string | null {
+  if (!pubDate) return fallback;
+  const date = new Date(pubDate);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
 /** Extract the poster URL and cleaned review text from an entry's description. */
 function parseDescription(
   desc: string | undefined,
@@ -240,11 +255,16 @@ async function fetchFeedItems(ctx: ExecContext): Promise<RawItem[]> {
 /** Model definition for monitoring a user's Letterboxd film diary. */
 export const model = {
   type: "@jamesakeech/letterboxd",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
       "truncated means the RSS window was full, not that the caller limit was reached after list filtering",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "an unparseable RSS pubDate is skipped instead of failing the rest of the diary pull",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: GlobalArgsSchema,
@@ -307,6 +327,8 @@ export const model = {
           const guid = it.guid as string;
           const watchId = watchIdFromGuid(guid);
           if (watchId === null) continue;
+          const publishedAt = publishedAtFromPubDate(it.pubDate, fetchedAt);
+          if (publishedAt === null) continue;
           const { posterUrl, review } = parseDescription(it.description);
           pending.push({
             watchId,
@@ -321,9 +343,7 @@ export const model = {
             letterboxdUri: it.link ?? "",
             posterUrl,
             review,
-            publishedAt: it.pubDate
-              ? new Date(it.pubDate).toISOString()
-              : fetchedAt,
+            publishedAt,
           });
         }
         // Truncation is about the RSS window, not the caller limit after lists

@@ -208,6 +208,41 @@ Deno.test("sync_diary: full RSS window with a list is truncated when limit excee
   assertEquals(written[0].data.truncated, true);
 });
 
+Deno.test("sync_diary: skips an unparseable pubDate and still records later watches", async () => {
+  const feed = `<?xml version='1.0' encoding='utf-8'?>
+<rss version="2.0" xmlns:letterboxd="https://letterboxd.com" xmlns:tmdb="https://themoviedb.org">
+  <channel>
+    <title>Letterboxd - Dave</title>
+    ${rssWatchItem(111111, "First Valid")}
+    <item>
+      <title>Bad Date, 2019</title>
+      <link>https://letterboxd.com/dave/film/bad-date/</link>
+      <guid isPermaLink="false">letterboxd-watch-222222</guid>
+      <pubDate>not-a-date</pubDate>
+      <letterboxd:watchedDate>2026-06-24</letterboxd:watchedDate>
+      <letterboxd:rewatch>No</letterboxd:rewatch>
+      <letterboxd:filmTitle>Bad Date</letterboxd:filmTitle>
+      <letterboxd:filmYear>2019</letterboxd:filmYear>
+      <letterboxd:memberLike>No</letterboxd:memberLike>
+      <tmdb:movieId>222222</tmdb:movieId>
+      <description><![CDATA[ <p>Watched on Wednesday June 24, 2026.</p> ]]></description>
+    </item>
+    ${rssWatchItem(333333, "Second Valid")}
+  </channel>
+</rss>`;
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  await withFetch(() => ({ body: feed }), async () => {
+    await methods.sync_diary.execute({ limit: 50 }, context);
+  });
+  const written = getWrittenResources();
+  assertEquals(written.length, 2);
+  assertEquals(written.map((w) => w.name), ["d-111111", "d-333333"]);
+  assertEquals(written[0].data.filmTitle, "First Valid");
+  assertEquals(written[1].data.filmTitle, "Second Valid");
+});
+
 Deno.test("sync_diary: HTTP 404 raises a descriptive permanent error", async () => {
   const { context } = createModelTestContext({ globalArgs: GLOBAL });
   await withFetch(() => ({ status: 404, body: "Not Found" }), async () => {
