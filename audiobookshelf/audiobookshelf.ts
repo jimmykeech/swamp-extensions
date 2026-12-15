@@ -342,11 +342,16 @@ async function listLibraryItems(
 /** Model definition for monitoring an Audiobookshelf server. */
 export const model = {
   type: "@jamesakeech/audiobookshelf",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [
     {
       toVersion: "2026.12.16.1",
       description: "Library items are read with full metadata",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.2",
+      description: "an items run fails when any library cannot be read",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -445,8 +450,8 @@ export const model = {
         const failedLibraries: string[] = [];
         for (const lib of libraries) {
           const libraryId = lib.id ?? "";
-          // One unreachable library must not discard items already recorded
-          // for the others — skip it and keep going.
+          // Keep writing items from libraries that succeed, then throw if
+          // any library failed so a partial fetch never returns success.
           let items: RawLibraryItem[];
           let truncated: boolean;
           try {
@@ -503,11 +508,9 @@ export const model = {
             handles.push(await ctx.writeResource("item", id, record));
           }
         }
-        if (
-          libraries.length > 0 && failedLibraries.length === libraries.length
-        ) {
+        if (failedLibraries.length > 0) {
           throw new Error(
-            `Failed to fetch items from all ${libraries.length} librar(y/ies): ${
+            `Failed to fetch items from librar(y/ies): ${
               failedLibraries.join(", ")
             }`,
           );

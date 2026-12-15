@@ -247,7 +247,7 @@ Deno.test("items: marks truncated when paging stops short of total", async () =>
   assertEquals(written[0].data.truncated, true);
 });
 
-Deno.test("items: skips a library that fails and keeps items from the others", async () => {
+Deno.test("items: throws when a library fails and keeps items from the others", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
@@ -260,7 +260,11 @@ Deno.test("items: skips a library that fails and keeps items from the others", a
     if (url.includes("/items")) return { body: { results: [ITEM] } };
     return { body: { libraries: [okLib, badLib] } };
   }, async () => {
-    await methods.items.execute({}, context);
+    await assertRejects(
+      () => methods.items.execute({}, context),
+      Error,
+      "lib_bad",
+    );
   });
   const written = getWrittenResources();
   assertEquals(written.length, 1);
@@ -278,7 +282,7 @@ Deno.test("items: throws when every library fails and writes nothing", async () 
     await assertRejects(
       () => methods.items.execute({}, context),
       Error,
-      "Failed to fetch items from all",
+      "Failed to fetch items from librar(y/ies): lib_1",
     );
   });
   assertEquals(getWrittenResources().length, 0);
