@@ -11,6 +11,7 @@ import {
   osvQueries,
   parseInventory,
   parseStorePath,
+  queryOsv,
   renderVulnerabilityReport,
   runScan,
   sshCommandArgs,
@@ -186,6 +187,65 @@ Deno.test("keeps an OSV match only when the package name agrees", () => {
   assertEquals(findings[0].packageName, "linux");
   assertEquals(findings[0].fixedIn, "6.6.53");
   assertEquals(findings[0].aliases, ["GHSA-abcd-efgh-ijkl"]);
+});
+
+Deno.test("hydrates a querybatch stub before storing an OSV finding", async () => {
+  const queries: OsvQuery[] = [{
+    name: "openssl",
+    matchName: "openssl",
+    installedVersion: "3.0.13",
+    queriedVersion: "3.0.13",
+  }];
+  const stub = {
+    vulns: [{ id: "GHSA-example", modified: "2024-01-01T00:00:00Z" }],
+  };
+  assertEquals(findingsFromOsv(queries, [stub]), []);
+
+  const original = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = (input: string | URL | Request) => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof Request
+      ? input.url
+      : input.href;
+    urls.push(url);
+    if (url === "https://api.osv.dev/v1/querybatch") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ results: [stub] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }
+    if (url === "https://api.osv.dev/v1/vulns/GHSA-example") {
+      return Promise.resolve(
+        new Response(JSON.stringify({
+          id: "GHSA-example",
+          summary: "hydrated openssl issue",
+          affected: [{ package: { ecosystem: "Debian:12", name: "openssl" } }],
+        }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }
+    return Promise.reject(new Error(`unexpected fetch ${url}`));
+  };
+  try {
+    const result = await queryOsv(queries, AbortSignal.timeout(5_000));
+    assertEquals(result.errors, []);
+    const findings = findingsFromOsv(queries, result.value);
+    assertEquals(findings.map((item) => item.id), ["GHSA-example"]);
+    assertEquals(findings[0].summary, "hydrated openssl issue");
+    assertEquals(findings[0].ecosystem, "Debian:12");
+    assertEquals(urls, [
+      "https://api.osv.dev/v1/querybatch",
+      "https://api.osv.dev/v1/vulns/GHSA-example",
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 Deno.test("matches NixOS advisories by package range and skips a fixed version", () => {

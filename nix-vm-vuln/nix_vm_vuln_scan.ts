@@ -21,8 +21,14 @@ export const model = {
   // Literals so the registry catalog lists this behavior. Keep them equal to
   // nixVmVulnScanType and nixVmVulnReportName in nix_vm_vuln.ts.
   type: "@jamesakeech/nix-vm-vuln-scan",
-  version: "2026.11.26.1",
+  version: "2026.12.16.1",
   globalArguments: GlobalArgs,
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "Hydrate OSV querybatch vulnerability ids before matching affected packages.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   resources: {
     vulnerabilityScan: {
       description:

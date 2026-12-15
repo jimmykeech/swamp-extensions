@@ -736,7 +736,8 @@ async function readVmInventory(
   );
 }
 
-async function queryOsv(
+/** POST /v1/querybatch, then GET /v1/vulns/{id} so range checks see full documents. */
+export async function queryOsv(
   queries: OsvQuery[],
   signal: AbortSignal,
 ): Promise<FeedResult<Array<unknown | undefined>>> {
@@ -760,7 +761,7 @@ async function queryOsv(
       slots[offset + index] = results[index];
     }
   }
-  return { value: slots, errors };
+  return { value: await hydrateOsvSlots(slots, errors, signal), errors };
 }
 
 async function postOsv(
@@ -790,6 +791,68 @@ async function postOsv(
   });
   if (!response.ok) throw new Error(`OSV returned ${response.status}`);
   return await response.json();
+}
+
+async function hydrateOsvSlots(
+  slots: Array<unknown | undefined>,
+  errors: string[],
+  signal: AbortSignal,
+): Promise<Array<unknown | undefined>> {
+  const documents = new Map<string, Record<string, unknown>>();
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const slot of slots) {
+    const body = record(slot);
+    for (const vuln of body ? array(body.vulns) : []) {
+      const id = clean(record(vuln)?.id, 64);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  await Promise.all(ids.map(async (id) => {
+    if (!osvIdAccepted(id)) {
+      errors.push(`OSV returned an invalid vulnerability id ${id}`);
+      return;
+    }
+    try {
+      const payload = await getOsvVuln(id, signal);
+      const body = record(payload);
+      if (!body) {
+        errors.push(`OSV hydration failed for ${id}`);
+        return;
+      }
+      documents.set(id, body);
+    } catch (error) {
+      errors.push(cleanError(error, `OSV hydration failed for ${id}`));
+    }
+  }));
+  return slots.map((slot) => {
+    const body = record(slot);
+    if (!body) return slot;
+    return {
+      ...body,
+      vulns: array(body.vulns).map((vuln) => {
+        const id = clean(record(vuln)?.id, 64);
+        return documents.get(id) ?? vuln;
+      }),
+    };
+  });
+}
+
+async function getOsvVuln(id: string, signal: AbortSignal): Promise<unknown> {
+  const response = await fetch(`https://api.osv.dev/v1/vulns/${id}`, {
+    headers: { accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`OSV returned ${response.status} for ${id}`);
+  }
+  return await response.json();
+}
+
+function osvIdAccepted(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(id);
 }
 
 async function githubAdvisories(
@@ -861,7 +924,7 @@ function findingFromOsv(
   vuln: Record<string, unknown>,
 ): FindingRecord | null {
   const id = clean(vuln.id, 64);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(id)) return null;
+  if (!osvIdAccepted(id)) return null;
   const affected = matchingAffected(vuln, query);
   if (!affected) return null;
   const ecosystem = clean(record(affected.package)?.ecosystem, 64);
