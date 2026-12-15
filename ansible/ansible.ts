@@ -185,6 +185,26 @@ function slug(s: string): string {
 }
 
 /**
+ * Choose a temp inventory filename from content so Ansible picks the right
+ * inventory plugin.
+ *
+ * Ansible selects the YAML plugin from a `.yml` / `.yaml` suffix. Always writing
+ * `inventory.yml` therefore breaks the INI form the README and the argument
+ * description allow. A leading `---` or a line that looks like `key:` is YAML;
+ * everything else is INI.
+ */
+export function inventoryTempName(content: string): string {
+  const trimmed = content.trimStart();
+  if (trimmed.startsWith("---")) return "inventory.yml";
+  for (const line of content.split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    if (/^[\w.-]+:(\s|$)/.test(t)) return "inventory.yml";
+  }
+  return "inventory.ini";
+}
+
+/**
  * Build the argv for a run.
  *
  * Exported so tests can assert the exact flags — in particular that `check`
@@ -275,7 +295,7 @@ async function run(
 
   try {
     if (args.inventoryContent !== undefined) {
-      paths.inventory = `${tmp}/inventory.yml`;
+      paths.inventory = `${tmp}/${inventoryTempName(args.inventoryContent)}`;
       await Deno.writeTextFile(paths.inventory, args.inventoryContent);
     } else if (g.inventoryPath) {
       paths.inventory = g.inventoryPath;
@@ -412,7 +432,13 @@ async function run(
  */
 export const model = {
   type: "@jamesakeech/ansible",
-  version: "2026.07.30.1",
+  version: "2026.12.16.1",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "Inline inventory is not forced through the YAML plugin; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
 
   resources: {

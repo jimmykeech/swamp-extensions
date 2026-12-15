@@ -21,6 +21,7 @@ import {
   deriveStatus,
   GlobalArgsSchema,
   type HostRecap,
+  inventoryTempName,
   model,
   parseRecap,
   redactSecrets,
@@ -194,8 +195,14 @@ Deno.test("buildArgs: secrets are never placed in argv", () => {
     vaultPasswordFile: "/tmp/x/vault-pass",
     extraVarsFile: "/tmp/x/extra-vars.json",
   }).join(" ");
-  assert(!joined.includes("vault-secret-value"), "vault password leaked to argv");
-  assert(!joined.includes("sudo-secret-value"), "become password leaked to argv");
+  assert(
+    !joined.includes("vault-secret-value"),
+    "vault password leaked to argv",
+  );
+  assert(
+    !joined.includes("sudo-secret-value"),
+    "become password leaked to argv",
+  );
 });
 
 Deno.test("buildArgs: materialised key beats privateKeyPath", () => {
@@ -262,7 +269,9 @@ Deno.test("redactSecrets: skips undefined and very short values", () => {
 // ── execute paths, against a fake ansible-playbook ────────────────────────────
 
 /** Write an executable stub standing in for ansible-playbook. */
-async function fakeAnsible(body: string): Promise<{ dir: string; bin: string }> {
+async function fakeAnsible(
+  body: string,
+): Promise<{ dir: string; bin: string }> {
   const dir = await Deno.makeTempDir({ prefix: "fake-ansible-" });
   const bin = `${dir}/ansible-playbook`;
   await Deno.writeTextFile(bin, `#!/bin/sh\n${body}\n`);
@@ -348,6 +357,22 @@ exit 2`,
   }
 });
 
+Deno.test("inventoryTempName: YAML keeps .yml; INI is not forced through the YAML plugin", () => {
+  assertEquals(
+    inventoryTempName("all:\n  hosts:\n    h1:\n"),
+    "inventory.yml",
+  );
+  assertEquals(
+    inventoryTempName("---\nall:\n  hosts:\n    h1:\n"),
+    "inventory.yml",
+  );
+  const ini = inventoryTempName("[all]\nh1 ansible_host=127.0.0.1\n");
+  assert(
+    ini !== "inventory.yml" && !ini.endsWith(".yml") && !ini.endsWith(".yaml"),
+  );
+  assertEquals(ini, "inventory.ini");
+});
+
 Deno.test("check: --check reaches the binary, and inventory content is written", async () => {
   // The stub echoes its own argv and the inventory it was handed.
   const { dir, bin } = await fakeAnsible(
@@ -384,6 +409,56 @@ EOF`,
   }
 });
 
+Deno.test("check: INI inventoryContent is not given a .yml name", async () => {
+  const { dir, bin } = await fakeAnsible(
+    `echo "ARGV: $@"
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-i" ]; then
+    echo "INVFILE: $(basename "$a")"
+    echo "INVENTORY: $(cat "$a")"
+  fi
+  prev="$a"
+done
+cat <<'EOF'
+PLAY RECAP ****
+h1                         : ok=1    changed=0    unreachable=0    failed=0
+EOF`,
+  );
+  try {
+    const { context, getWrittenResources } = createModelTestContext({
+      globalArgs: GlobalArgsSchema.parse({
+        workdir: dir,
+        playbook: "site.yml",
+        ansibleBin: bin,
+      }),
+    });
+    await methods.check.execute(
+      methods.check.arguments.parse({
+        inventoryContent: "[all]\nh1\n",
+      }),
+      context,
+    );
+    const d = dataOf(getWrittenResources()[0]);
+    const invLine = d.stdoutTail.split("\n").find((l: string) =>
+      l.startsWith("INVFILE: ")
+    ) ?? "";
+    const invFile = invLine.replace("INVFILE: ", "").trim();
+    assert(invFile.length > 0, "stub did not report the inventory path");
+    assert(
+      !invFile.endsWith(".yml") && !invFile.endsWith(".yaml"),
+      `INI inventory must not use a YAML extension that forces the YAML plugin: ${invFile}`,
+    );
+    assertStringIncludes(d.stdoutTail, "INVENTORY: [all]");
+    const argvLine = d.stdoutTail.split("\n").find((l: string) =>
+      l.startsWith("ARGV:")
+    ) ?? "";
+    assert(!argvLine.includes("[all]"), "inventory content leaked to argv");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("secrets go to files, not argv, and the temp dir is cleaned up", async () => {
   const { dir, bin } = await fakeAnsible(
     `echo "ARGV: $@"
@@ -397,9 +472,10 @@ PLAY RECAP ****
 h1                         : ok=1    changed=0    unreachable=0    failed=0
 EOF`,
   );
-  const before = [...Deno.readDirSync("/tmp")].filter((e) =>
-    e.name.startsWith("swamp-ansible-")
-  ).length;
+  const before =
+    [...Deno.readDirSync("/tmp")].filter((e) =>
+      e.name.startsWith("swamp-ansible-")
+    ).length;
   try {
     const { context, getWrittenResources } = createModelTestContext({
       globalArgs: GlobalArgsSchema.parse({
@@ -422,9 +498,10 @@ EOF`,
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
-  const after = [...Deno.readDirSync("/tmp")].filter((e) =>
-    e.name.startsWith("swamp-ansible-")
-  ).length;
+  const after =
+    [...Deno.readDirSync("/tmp")].filter((e) =>
+      e.name.startsWith("swamp-ansible-")
+    ).length;
   assertEquals(after, before, "temp dir holding secrets was not cleaned up");
 });
 
@@ -466,9 +543,10 @@ EOF`,
       !d.stdoutTail.includes("SECRETKEYBYTES"),
       "key material appeared in captured output",
     );
-    keyPath =
-      (d.stdoutTail.split("\n").find((l: string) => l.startsWith("KEYPATH: ")) ??
-        "").replace("KEYPATH: ", "").trim();
+    keyPath = (d.stdoutTail.split("\n").find((l: string) =>
+      l.startsWith("KEYPATH: ")
+    ) ??
+      "").replace("KEYPATH: ", "").trim();
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
