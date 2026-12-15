@@ -444,7 +444,7 @@ async function run(
  */
 export const model = {
   type: "@jamesakeech/ansible",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -454,6 +454,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "vault and become passwords are written only after the file is mode 0600",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
