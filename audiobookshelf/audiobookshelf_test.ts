@@ -143,16 +143,22 @@ Deno.test("libraries: throws on API error and writes nothing", async () => {
   assertEquals(getWrittenResources().length, 0);
 });
 
-Deno.test("items: fans out across libraries and normalizes metadata", async () => {
+Deno.test("items: fans out across libraries and normalizes full metadata", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
+  const itemUrls: string[] = [];
   await withFetch((url) => {
-    if (url.includes("/items")) return { body: { results: [ITEM] } };
+    if (url.includes("/items")) {
+      itemUrls.push(url);
+      return { body: { results: [ITEM] } };
+    }
     return { body: { libraries: [LIBRARY] } };
   }, async () => {
     await methods.items.execute({}, context);
   });
+  assertEquals(itemUrls.length, 1);
+  assertEquals(itemUrls[0].includes("minified="), false);
   const written = getWrittenResources();
   assertEquals(written.length, 1);
   assertEquals(written[0].specName, "item");
@@ -165,6 +171,7 @@ Deno.test("items: fans out across libraries and normalizes metadata", async () =
   assertEquals(written[0].data.coverPath, "/metadata/items/item_1/cover.jpg");
   assertEquals(written[0].data.isbn, "9780593135204");
   assertEquals(written[0].data.asin, "B08G9PRS1K");
+  assertEquals(written[0].data.truncated, false);
 });
 
 Deno.test("items: falls back to singular author/narrator/series fields", async () => {
@@ -193,6 +200,51 @@ Deno.test("items: falls back to singular author/narrator/series fields", async (
   assertEquals(d.authors, ["Solo Author"]);
   assertEquals(d.narrators, ["Solo Narrator"]);
   assertEquals(d.series, ["Solo Series"]);
+});
+
+Deno.test("items: pages until the server total is covered", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const page2 = { ...ITEM, id: "item_2" };
+  const itemUrls: string[] = [];
+  await withFetch((url) => {
+    if (url.includes("/items")) {
+      itemUrls.push(url);
+      if (url.includes("page=1")) {
+        return { body: { results: [page2], total: 2 } };
+      }
+      return { body: { results: [ITEM], total: 2 } };
+    }
+    return { body: { libraries: [LIBRARY] } };
+  }, async () => {
+    await methods.items.execute({}, context);
+  });
+  assertEquals(itemUrls[0].includes("minified="), false);
+  assertEquals(itemUrls.some((u) => u.includes("page=1")), true);
+  const written = getWrittenResources();
+  assertEquals(written.map((r) => r.name), ["item_1", "item_2"]);
+  assertEquals(written.every((r) => r.data.truncated === false), true);
+});
+
+Deno.test("items: marks truncated when paging stops short of total", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  await withFetch((url) => {
+    if (url.includes("/items")) {
+      if (url.includes("page=")) {
+        return { body: { results: [], total: 3 } };
+      }
+      return { body: { results: [ITEM], total: 3 } };
+    }
+    return { body: { libraries: [LIBRARY] } };
+  }, async () => {
+    await methods.items.execute({}, context);
+  });
+  const written = getWrittenResources();
+  assertEquals(written.length, 1);
+  assertEquals(written[0].data.truncated, true);
 });
 
 Deno.test("items: skips a library that fails and keeps items from the others", async () => {

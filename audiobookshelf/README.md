@@ -34,10 +34,14 @@ slash.
 | Method      | Result                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------- |
 | `libraries` | Accessible libraries, media types, providers, and folder counts.                        |
-| `items`     | Audiobooks and podcasts across accessible libraries, with metadata, duration, and size. |
+| `items`     | Audiobooks and podcasts across accessible libraries, with full metadata, duration, and size. |
 | `progress`  | In-progress and finished items for the API key's user.                                  |
 | `sessions`  | Recent listening sessions for that user; `limit` defaults to 50, maximum 500.           |
 | `stats`     | Total listening time, daily totals, and top items for that user.                        |
+
+`items` requests full library-item metadata (not the minified payload) and pages
+until the server's `total` is covered. Each item has `truncated: true` when a
+library listing stopped short of that total.
 
 `sessions` fetches one page, most recent first. Each record has
 `truncated: true` when more sessions exist than were fetched. Increase `limit`
