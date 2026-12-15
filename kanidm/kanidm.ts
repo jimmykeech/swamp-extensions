@@ -111,7 +111,7 @@ async function checked(
 
 export const model = {
   type: "@jamesakeech/kanidm",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   description: "Manage Kanidm groups and OAuth2 clients through the REST API",
   upgrades: [{
     toVersion: "2026.11.12.2",
@@ -122,6 +122,11 @@ export const model = {
     toVersion: "2026.12.16.1",
     description:
       "OpenBao OIDC setup no longer writes an ACL policy and only attaches policies that already exist; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "groups_name is on the OAuth2 scope map because OpenBao requests it. Global arguments unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments,
@@ -220,14 +225,19 @@ export const model = {
     },
     ensure_oauth2_client: {
       description:
-        "Create or update a confidential OAuth2 client, its redirects and scope maps",
+        "Create or update a confidential OAuth2 client, its redirects and scope maps. OpenBao requests groups_name, and Kanidm grants a requested scope only from scopes. Supplemental scopes are not a substitute.",
       arguments: z.object({
         clientId: z.string().min(1),
         displayName: z.string().min(1),
         origin: z.string().url(),
         redirectUris: z.array(z.string().url()).min(1),
         group: z.string().min(1),
-        scopes: z.array(z.string()).default(["openid", "email", "profile"]),
+        scopes: z.array(z.string()).default([
+          "openid",
+          "email",
+          "profile",
+          "groups_name",
+        ]),
         supplementalScopes: z.array(z.string()).default([]),
       }),
       async execute(args: ClientArgs, ctx: Context) {

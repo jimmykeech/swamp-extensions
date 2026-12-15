@@ -52,11 +52,16 @@ async function errorDetail(
 
 export const extension = {
   type: "@evrardjp/openbao-configurator",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
       "OpenBao OIDC setup no longer writes an ACL policy and only attaches policies that already exist; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "groups_name is on the OAuth2 scope map because OpenBao requests it. Global arguments unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   resources: {

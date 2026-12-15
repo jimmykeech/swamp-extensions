@@ -25,17 +25,22 @@ const args = {
     "https://secrets.example.com/ui/vault/auth/oidc/oidc/callback",
   ],
   group: "openbao-admins",
-  scopes: ["openid", "email", "profile"],
-  supplementalScopes: ["groups_name"],
+  scopes: ["openid", "email", "profile", "groups_name"],
+  supplementalScopes: [],
 };
 
 Deno.test("ensure_oauth2_client updates Kanidm and writes its sensitive credential", async () => {
   const originalFetch = globalThis.fetch;
   const paths: string[] = [];
+  const bodies = new Map<string, string>();
   const written: Array<Record<string, unknown>> = [];
   globalThis.fetch = (input, init) => {
     const path = new URL(String(input)).pathname;
-    paths.push(`${init?.method ?? "GET"} ${path}`);
+    const method = init?.method ?? "GET";
+    paths.push(`${method} ${path}`);
+    if (typeof init?.body === "string") {
+      bodies.set(`${method} ${path}`, init.body);
+    }
     if (path === "/v1/oauth2/openbao" && !init?.method) {
       return Promise.resolve(Response.json({ attrs: { name: ["openbao"] } }));
     }
@@ -64,6 +69,22 @@ Deno.test("ensure_oauth2_client updates Kanidm and writes its sensitive credenti
     assert(
       paths.includes("POST /v1/oauth2/openbao/_scopemap/openbao-admins"),
       "Expected scope map update",
+    );
+    const scopeMapBody = bodies.get(
+      "POST /v1/oauth2/openbao/_scopemap/openbao-admins",
+    );
+    assert(
+      typeof scopeMapBody === "string" &&
+        JSON.parse(scopeMapBody).includes("groups_name"),
+      "Expected groups_name on the ordinary scope map",
+    );
+    const supplementalBody = bodies.get(
+      "POST /v1/oauth2/openbao/_sup_scopemap/openbao-admins",
+    );
+    assert(
+      typeof supplementalBody === "string" &&
+        !JSON.parse(supplementalBody).includes("groups_name"),
+      "Expected groups_name not on the supplemental scope map",
     );
     assert(
       written[0]?.clientSecret === "client-secret",
