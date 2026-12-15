@@ -271,11 +271,13 @@ async function upsert(
  *
  * NPM ignores `enabled` on the object body and only honours the dedicated
  * endpoints, so this runs as a second call — and only when the state actually
- * differs, to keep a converged re-apply free of pointless writes.
+ * differs, to keep a converged re-apply free of pointless writes. A failed
+ * toggle fails the method: the host would otherwise stay in the wrong state
+ * while the apply recorded success.
  */
 async function reconcileEnabled(
   client: NpmClient,
-  ctx: MethodContext,
+  _ctx: MethodContext,
   kind: ObjectKind,
   id: number,
   desired: boolean,
@@ -284,14 +286,13 @@ async function reconcileEnabled(
   const isEnabled = current === true || current === 1;
   if (isEnabled === desired) return;
   const verb = desired ? "enable" : "disable";
-  const outcome = await client.call(
-    "POST",
-    `${KIND_PATHS[kind]}/${id}/${verb}`,
-  );
+  const path = `${KIND_PATHS[kind]}/${id}/${verb}`;
+  const outcome = await client.call("POST", path);
   if (!outcome.ok) {
-    ctx.logger.warning(
-      "{kind} {id} was applied but could not be {verb}d — {reason}",
-      { kind, id, verb, reason: outcome.message },
+    throw new NpmError(
+      `${kind} ${id} was applied but could not be ${verb}d — ${outcome.message}`,
+      outcome.status,
+      path,
     );
   }
 }
@@ -324,7 +325,13 @@ async function listKind(
 /** Model definition for a single Nginx Proxy Manager instance. */
 export const model = {
   type: "@jamesakeech/nginx-proxy-manager",
-  version: "2026.08.08.1",
+  version: "2026.12.16.1",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "enable/disable failures fail the apply. Global arguments unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     instance: {

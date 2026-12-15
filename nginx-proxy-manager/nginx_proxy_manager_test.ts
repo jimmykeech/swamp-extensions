@@ -1149,6 +1149,52 @@ Deno.test("applyProxyHost toggles enabled only when it differs", async () => {
   });
 });
 
+Deno.test("applyProxyHost fails when enable/disable is rejected", async () => {
+  // NPM ignores `enabled` on the host body. A 500 from /disable must fail
+  // the method — logging a warning while recording change.ok true would
+  // leave the host enabled and the apply looking successful.
+  const state = emptyStub({
+    proxyHosts: [{ id: 42, domain_names: ["a.example.com"], enabled: true }],
+  });
+  const seen: Seen[] = [];
+  const controller = new AbortController();
+  const server = Deno.serve(
+    { port: 0, signal: controller.signal, onListen: () => {} },
+    (req) => {
+      const url = new URL(req.url);
+      if (
+        url.pathname.endsWith("/disable") || url.pathname.endsWith("/enable")
+      ) {
+        return json({ error: { message: "toggle failed" } }, 500);
+      }
+      return routeStub(state, seen, req, url, { value: 100 });
+    },
+  );
+  try {
+    const ctx = stubContext(`http://127.0.0.1:${server.addr.port}`);
+    const err = await assertRejects(
+      () =>
+        model.methods.applyProxyHost.execute(
+          ApplyProxyHostArgsSchema.parse({
+            domainNames: ["a.example.com"],
+            forwardHost: "192.0.2.20",
+            forwardPort: 80,
+            enabled: false,
+          }),
+          ctx.context,
+        ),
+      NpmError,
+      "could not be disabled",
+    );
+    assertEquals(err.status, 500);
+    assertStringIncludes(err.message, "toggle failed");
+    assertEquals(written(ctx, "change").length, 0);
+  } finally {
+    controller.abort();
+    await server.finished;
+  }
+});
+
 Deno.test("applyProxyHost refuses sslForced without a certificate", async () => {
   await withStub(emptyStub(), async (ctx, seen) => {
     // Must throw before touching the API — a forced-SSL host with no
