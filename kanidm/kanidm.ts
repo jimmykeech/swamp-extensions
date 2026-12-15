@@ -111,12 +111,17 @@ async function checked(
 
 export const model = {
   type: "@jamesakeech/kanidm",
-  version: "2026.11.12.2",
+  version: "2026.12.16.1",
   description: "Manage Kanidm groups and OAuth2 clients through the REST API",
   upgrades: [{
     toVersion: "2026.11.12.2",
     description:
       "Fix Kanidm OAuth2 attribute mapping; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.1",
+    description:
+      "OpenBao OIDC setup no longer writes an ACL policy and only attaches policies that already exist; global arguments are unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments,

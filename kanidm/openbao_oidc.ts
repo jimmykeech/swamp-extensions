@@ -52,7 +52,13 @@ async function errorDetail(
 
 export const extension = {
   type: "@evrardjp/openbao-configurator",
-  version: "2026.11.12.2",
+  version: "2026.12.16.1",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "OpenBao OIDC setup no longer writes an ACL policy and only attaches policies that already exist; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   resources: {
     oidcConfig: {
       description: "OpenBao OIDC configuration applied through the API",
@@ -69,7 +75,7 @@ export const extension = {
   methods: [{
     configure_kanidm_oidc: {
       description:
-        "Configure OpenBao OIDC discovery, role and callback URIs for a Kanidm provider",
+        "Configure OpenBao OIDC discovery, role and callback URIs for a Kanidm provider. Named policies must already exist and are not created or overwritten.",
       arguments: args,
       async execute(input: Input, ctx: Context) {
         ctx.logger.info("Configuring OpenBao OIDC role {roleName}", {
@@ -106,14 +112,21 @@ export const extension = {
           oidc_client_secret: input.clientSecret,
           default_role: input.roleName,
         });
-        await call(
-          `sys/policies/acl/${encodeURIComponent(input.policies[0])}`,
-          "PUT",
-          {
-            policy:
-              'path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }',
-          },
-        );
+        for (const policy of input.policies) {
+          const path = `sys/policies/acl/${encodeURIComponent(policy)}`;
+          const response = await fetch(`${base}/v1/${path}`, {
+            method: "GET",
+            headers: { "X-Vault-Token": input.token },
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error(
+              `ACL policy ${policy} must already exist`,
+            );
+          }
+          await response.body?.cancel();
+        }
         await call(
           `auth/oidc/role/${encodeURIComponent(input.roleName)}`,
           "POST",
