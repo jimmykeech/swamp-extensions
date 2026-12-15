@@ -20,7 +20,7 @@ Redirect URI, or use your own matching `redirectUri` value.
 ```sh
 swamp extension pull @jamesakeech/spotify
 swamp vault create local_encryption spotify
-swamp vault put spotify SPOTIFY_CLIENT_SECRET="<your-client-secret>"
+swamp vault put spotify SPOTIFY_CLIENT_SECRET -- "$SPOTIFY_CLIENT_SECRET"
 swamp model create @jamesakeech/spotify spotify \
   --global-arg clientId="<your-client-id>" \
   --global-arg 'clientSecret=${{ vault.get("spotify", "SPOTIFY_CLIENT_SECRET") }}' \
@@ -40,7 +40,7 @@ redirect URL. No local callback server is needed; the page can fail to load.
 ```sh
 swamp model method run spotify authorize --input code="<CODE>"
 swamp data get spotify current
-swamp vault put spotify SPOTIFY_REFRESH_TOKEN="<token-from-current>"
+swamp vault put spotify SPOTIFY_REFRESH_TOKEN -- "$SPOTIFY_REFRESH_TOKEN"
 swamp data delete spotify current --force
 swamp model edit spotify
 ```
