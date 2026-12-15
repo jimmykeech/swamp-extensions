@@ -253,6 +253,58 @@ export function rDataMatches(
   return true;
 }
 
+/**
+ * TTL to send on an update. Technitium's /zones/records/update defaults an
+ * omitted ttl to 3600, so an address change that left ttl unset would silently
+ * reset a longer live TTL. Preserve the live record's TTL when the caller
+ * does not set one.
+ */
+export function ttlToSendOnUpdate(
+  callerTtl: number | undefined,
+  liveTtl: number | undefined,
+): number | undefined {
+  return callerTtl !== undefined ? callerTtl : liveTtl;
+}
+
+/**
+ * Parameters for /zones/records/update from record_ensure. The current rData
+ * identifies the live record; new* carries the desired values. TTL is always
+ * the caller's value, or the live TTL when the caller omitted it.
+ */
+export function recordEnsureUpdateParams(args: {
+  domain: string;
+  type: string;
+  zone?: string;
+  callerTtl?: number;
+  liveTtl?: number;
+  currentRData: Record<string, unknown>;
+  newRData: Record<string, unknown>;
+}): Params {
+  const params: Params = { domain: args.domain, type: args.type };
+  if (args.zone) params.zone = args.zone;
+  const ttl = ttlToSendOnUpdate(args.callerTtl, args.liveTtl);
+  if (ttl !== undefined) params.ttl = ttl;
+  Object.assign(params, toWriteParams(args.type, args.currentRData));
+  Object.assign(params, toNewWriteParams(args.type, args.newRData));
+  return params;
+}
+
+/**
+ * Post-write check: same type, same rData, and if a TTL was sent, the live
+ * TTL must match it. Comparing rData alone hid Technitium resetting TTL to
+ * 3600 on an update that omitted ttl.
+ */
+export function recordMatchesAfterWrite(
+  type: string,
+  wantedRData: Record<string, unknown>,
+  live: { type: string; ttl?: number; rData: Record<string, unknown> },
+  sentTtl: number | undefined,
+): boolean {
+  return live.type.toUpperCase() === type.toUpperCase() &&
+    rDataMatches(type, wantedRData, live.rData) &&
+    (sentTtl === undefined || live.ttl === sentTtl);
+}
+
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
@@ -853,11 +905,16 @@ type Ctx = any;
  */
 export const model = {
   type: "@jamesakeech/technitium",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
       "The API token is sent only in the Authorization header. Global arguments are unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "A record update preserves the live TTL when the caller does not set one.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
@@ -1183,6 +1240,7 @@ export const model = {
           );
 
           let action: "created" | "updated" | "unchanged";
+          let sentTtl: number | undefined;
 
           if (exact) {
             action = "unchanged";
@@ -1191,18 +1249,24 @@ export const model = {
             // Retarget the existing record: Technitium matches on its CURRENT
             // rData, and the desired values ride in the new* parameters.
             const current = sameType[0];
-            const params: Params = { domain: spec.domain, type };
-            if (args.zone) params.zone = args.zone;
-            if (spec.ttl !== undefined) params.ttl = spec.ttl;
-            Object.assign(params, toWriteParams(type, current.rData));
-            Object.assign(params, toNewWriteParams(type, spec.rData));
+            const params = recordEnsureUpdateParams({
+              domain: spec.domain,
+              type,
+              zone: args.zone,
+              callerTtl: spec.ttl,
+              liveTtl: current.ttl,
+              currentRData: current.rData,
+              newRData: spec.rData,
+            });
+            sentTtl = typeof params.ttl === "number" ? params.ttl : undefined;
             await apiCall(g, "POST", "/zones/records/update", params);
             action = "updated";
             tally.updated++;
           } else {
             const params: Params = { domain: spec.domain, type };
             if (args.zone) params.zone = args.zone;
-            if (spec.ttl !== undefined) params.ttl = spec.ttl;
+            sentTtl = spec.ttl;
+            if (sentTtl !== undefined) params.ttl = sentTtl;
             Object.assign(params, toWriteParams(type, spec.rData));
             await apiCall(g, "POST", "/zones/records/add", params);
             action = "created";
@@ -1211,18 +1275,20 @@ export const model = {
 
           // Read back through the SAME normalisation used to write. Comparing
           // raw keys here is what made the upstream report false failures.
+          // TTL is part of the check when we sent one — Technitium defaults
+          // omitted update ttl to 3600, which rData-only comparison hid.
           if (action !== "unchanged") {
             const after = await getDomainRecords(g, spec.domain, args.zone);
             const ok = after.some((r) =>
-              r.type.toUpperCase() === type &&
-              rDataMatches(type, spec.rData, r.rData)
+              recordMatchesAfterWrite(type, spec.rData, r, sentTtl)
             );
             if (!ok) {
               throw new Error(
                 `record_ensure ${action} ${type} ${spec.domain} but the ` +
                   `read-back does not show it — wanted ${
                     JSON.stringify(toReadShape(type, spec.rData))
-                  }`,
+                  }` +
+                  (sentTtl !== undefined ? ` ttl ${sentTtl}` : ""),
               );
             }
           }

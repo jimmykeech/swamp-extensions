@@ -57,7 +57,8 @@ swamp model method run dns-primary record_ensure \
   --input 'records=[{"domain":"app.example.com","type":"A","ttl":300,"rData":{"ipAddress":"192.0.2.20"}}]'
 ```
 
-Each record requires `domain`, `type`, and `rData`; `ttl` is optional.
+Each record requires `domain`, `type`, and `rData`; `ttl` is optional. An
+update that omits `ttl` keeps the live record's TTL.
 `multiValued` defaults to `false`, which updates an existing record of the same
 type at that name. Set it to `true` to add a value while keeping sibling
 records, such as round-robin addresses or multiple MX records.

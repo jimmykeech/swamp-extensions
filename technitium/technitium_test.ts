@@ -28,7 +28,9 @@ import {
   rDataHash,
   rDataMatches,
   RDATA_WRITE_KEYS,
+  recordEnsureUpdateParams,
   recordInstanceName,
+  recordMatchesAfterWrite,
   slug,
   toNewWriteParams,
   toReadShape,
@@ -160,6 +162,43 @@ Deno.test("null and undefined are dropped, not sent as empty", () => {
     { ipAddress: "192.0.2.10" },
   );
 });
+
+Deno.test(
+  "an update with no caller TTL includes the existing TTL, and a mismatched read-back fails",
+  () => {
+    // Technitium's update API uses 3600 when ttl is omitted. An address change
+    // that did not send the live TTL would silently reset it; rData-only
+    // read-back would then report success.
+    const currentRData = { ipAddress: "192.0.2.10" };
+    const newRData = { ipAddress: "192.0.2.20" };
+    const params = recordEnsureUpdateParams({
+      domain: "app.example.com",
+      type: "A",
+      liveTtl: 86400,
+      currentRData,
+      newRData,
+    });
+    assertEquals(params.ttl, 86400);
+    assertEquals(params.ipAddress, "192.0.2.10");
+    assertEquals(params.newIpAddress, "192.0.2.20");
+    assert(
+      recordMatchesAfterWrite(
+        "A",
+        newRData,
+        { type: "A", rData: newRData, ttl: 86400 },
+        params.ttl as number,
+      ),
+    );
+    assertFalse(
+      recordMatchesAfterWrite(
+        "A",
+        newRData,
+        { type: "A", rData: newRData, ttl: 3600 },
+        params.ttl as number,
+      ),
+    );
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Instance naming — collisions here silently fork a record's history
