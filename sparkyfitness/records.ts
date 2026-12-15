@@ -645,7 +645,9 @@ export function searchPageTruncated(
     (nested ? firstPositiveInt(nested, totalKeys) : undefined);
   if (total !== undefined && total > returned) return true;
   const cap = firstPositiveInt(row, capKeys) ??
-    (nested ? firstPositiveInt(nested, ["limit", "pageSize", "page_size"]) : undefined);
+    (nested
+      ? firstPositiveInt(nested, ["limit", "pageSize", "page_size"])
+      : undefined);
   if (cap !== undefined && cap < requestedLimit && returned === cap) {
     return true;
   }
