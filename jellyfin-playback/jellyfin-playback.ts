@@ -421,11 +421,13 @@ export const extension = {
 
           // Read-only query against the plugin's activity table. `days`/`limit`
           // are integer-coerced above, so string interpolation is injection-safe.
+          // Playback Reporting stores DateCreated in the server's local clock;
+          // `localtime` keeps the cutoff on that same clock (SQLite `now` is UTC).
           const sql =
             "SELECT rowid, DateCreated, UserId, ItemId, ItemType, ItemName, " +
             "ClientName, DeviceName, PlayDuration " +
             "FROM PlaybackActivity " +
-            `WHERE DateCreated >= datetime('now', '-${days} days') ` +
+            `WHERE DateCreated >= datetime('now', 'localtime', '-${days} days') ` +
             `ORDER BY DateCreated DESC LIMIT ${limit}`;
 
           const resp = await fetch(

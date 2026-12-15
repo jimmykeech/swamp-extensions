@@ -28,13 +28,13 @@ type RouteResult = { status?: number; body?: unknown };
 
 /** Install a fetch stub that routes by URL for the duration of `fn`. */
 async function withFetch(
-  router: (url: string) => RouteResult,
+  router: (url: string, init?: RequestInit) => RouteResult,
   fn: () => Promise<void>,
 ): Promise<void> {
   const original = globalThis.fetch;
-  globalThis.fetch = (input: string | URL | Request) => {
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
-    const { status = 200, body = {} } = router(url);
+    const { status = 200, body = {} } = router(url, init);
     const payload = typeof body === "string" ? body : JSON.stringify(body);
     return Promise.resolve(
       new Response(payload, {
@@ -256,14 +256,22 @@ Deno.test("playback_sessions: writes one playbackSession per event, parses serie
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
-  await withFetch((url) => {
+  let sql = "";
+  await withFetch((url, init) => {
     if (isQuery(url)) {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      sql = String(body.CustomQueryString ?? "");
       return { body: { columns: PB_COLUMNS, results: [PB_ROW] } };
     }
     return { body: [{ Id: "u1", Name: "jamesk" }] };
   }, async () => {
     await methods.playback_sessions.execute({ days: 30, limit: 5000 }, context);
   });
+  assertEquals(
+    sql.includes("datetime('now', 'localtime', '-30 days')"),
+    true,
+  );
+  assertEquals(sql.includes("LIMIT 5000"), true);
   const written = getWrittenResources();
   assertEquals(written.length, 1);
   assertEquals(written[0].specName, "playbackSession");
