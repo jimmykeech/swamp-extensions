@@ -20,6 +20,7 @@ import { assert, assertEquals, assertFalse, assertThrows } from "@std/assert";
 
 import {
   buildMultipart,
+  buildRequest,
   coerceArray,
   extractSettings,
   joinListUrls,
@@ -299,4 +300,20 @@ Deno.test("every mapping is invertible — no two read keys share a write key", 
       `${type} maps two read keys onto one write key, which cannot round-trip`,
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// Auth — the token must never land in a request URL
+// ---------------------------------------------------------------------------
+
+Deno.test("built requests send the API token only as a Bearer header", () => {
+  const req = buildRequest(
+    { baseUrl: "http://192.0.2.10:5380", apiToken: "secret-token" },
+    "/zones/list",
+    { domain: "example.com" },
+  );
+  assertEquals(req.url.searchParams.has("token"), false);
+  assertEquals(req.url.toString().includes("token="), false);
+  assertEquals(req.url.searchParams.get("domain"), "example.com");
+  assertEquals(req.headers.Authorization, "Bearer secret-token");
 });

@@ -284,9 +284,8 @@ function httpRequest(
   });
 }
 
-function buildRequest(g: GlobalArgsT, path: string, params: Params) {
+export function buildRequest(g: GlobalArgsT, path: string, params: Params) {
   const url = new URL(g.baseUrl.replace(/\/+$/, "") + API + path);
-  url.searchParams.set("token", g.apiToken);
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null) continue;
     url.searchParams.set(k, String(v));
@@ -854,7 +853,13 @@ type Ctx = any;
  */
 export const model = {
   type: "@jamesakeech/technitium",
-  version: "2026.08.15.1",
+  version: "2026.12.16.1",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "The API token is sent only in the Authorization header. Global arguments are unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
 
   resources: {
