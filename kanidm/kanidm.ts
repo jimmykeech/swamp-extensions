@@ -111,7 +111,7 @@ async function checked(
 
 export const model = {
   type: "@jamesakeech/kanidm",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   description: "Manage Kanidm groups and OAuth2 clients through the REST API",
   upgrades: [{
     toVersion: "2026.11.12.2",
@@ -127,6 +127,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "groups_name is on the OAuth2 scope map because OpenBao requests it. Global arguments unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The README shows a runnable OpenBao OIDC method call. Global arguments unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments,

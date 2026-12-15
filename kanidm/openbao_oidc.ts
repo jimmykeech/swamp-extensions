@@ -52,7 +52,7 @@ async function errorDetail(
 
 export const extension = {
   type: "@evrardjp/openbao-configurator",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -62,6 +62,11 @@ export const extension = {
     toVersion: "2026.12.16.2",
     description:
       "groups_name is on the OAuth2 scope map because OpenBao requests it. Global arguments unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The README shows a runnable OpenBao OIDC method call. Global arguments unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   resources: {
