@@ -158,6 +158,56 @@ Deno.test("sync_diary: limit caps the number of watches recorded", async () => {
   assertEquals(written[0].data.truncated, true);
 });
 
+function rssWatchItem(id: number, title: string): string {
+  return `<item>
+      <title>${title}, 2019</title>
+      <link>https://letterboxd.com/dave/film/${id}/</link>
+      <guid isPermaLink="false">letterboxd-watch-${id}</guid>
+      <pubDate>Sat, 27 Jun 2026 00:17:04 +1200</pubDate>
+      <letterboxd:watchedDate>2026-06-25</letterboxd:watchedDate>
+      <letterboxd:rewatch>No</letterboxd:rewatch>
+      <letterboxd:filmTitle>${title}</letterboxd:filmTitle>
+      <letterboxd:filmYear>2019</letterboxd:filmYear>
+      <letterboxd:memberLike>No</letterboxd:memberLike>
+      <tmdb:movieId>${id}</tmdb:movieId>
+      <description><![CDATA[ <p>Watched on Thursday June 25, 2026.</p> ]]></description>
+    </item>`;
+}
+
+const LIST_ITEM = `<item>
+      <title>The five best films I haven't seen…</title>
+      <link>https://letterboxd.com/dave/list/the-five-best/</link>
+      <guid isPermaLink="false">letterboxd-list-214846</guid>
+      <pubDate>Fri, 29 Nov 2013 05:37:52 +1300</pubDate>
+      <description><![CDATA[ <p>A list, not a watch.</p> ]]></description>
+    </item>`;
+
+Deno.test("sync_diary: full RSS window with a list is truncated when limit exceeds the feed", async () => {
+  const items = [
+    ...Array.from(
+      { length: 49 },
+      (_, i) => rssWatchItem(1000 + i, `Film ${i}`),
+    ),
+    LIST_ITEM,
+  ];
+  const feed = `<?xml version='1.0' encoding='utf-8'?>
+<rss version="2.0" xmlns:letterboxd="https://letterboxd.com" xmlns:tmdb="https://themoviedb.org">
+  <channel>
+    <title>Letterboxd - Dave</title>
+    ${items.join("\n")}
+  </channel>
+</rss>`;
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  await withFetch(() => ({ body: feed }), async () => {
+    await methods.sync_diary.execute({ limit: 200 }, context);
+  });
+  const written = getWrittenResources();
+  assertEquals(written.length, 49);
+  assertEquals(written[0].data.truncated, true);
+});
+
 Deno.test("sync_diary: HTTP 404 raises a descriptive permanent error", async () => {
   const { context } = createModelTestContext({ globalArgs: GLOBAL });
   await withFetch(() => ({ status: 404, body: "Not Found" }), async () => {
