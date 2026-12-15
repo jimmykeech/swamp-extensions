@@ -25,6 +25,7 @@ import {
   model,
   parseRecap,
   redactSecrets,
+  writeSecretFile,
 } from "./ansible.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -459,13 +460,80 @@ EOF`,
   }
 });
 
+Deno.test("writeSecretFile: chmod 0600 happens before the secret is written", async () => {
+  // Intercept the second write so we can observe the mode at the moment the
+  // payload lands — that is the window the old write-then-chmod order left open.
+  const dir = await Deno.makeTempDir({ prefix: "secret-mode-" });
+  const path = `${dir}/secret`;
+  const origWrite = Deno.writeTextFile;
+  const origChmod = Deno.chmod;
+  const events: string[] = [];
+  try {
+    Deno.writeTextFile = ((
+      p: string | URL,
+      data: string | ReadableStream<string>,
+      options?: Deno.WriteFileOptions,
+    ) => {
+      const target = String(p);
+      if (target === path) {
+        const text = typeof data === "string" ? data : "[stream]";
+        if (text.length === 0) {
+          events.push("create-empty");
+        } else {
+          return (async () => {
+            let modeAtWrite: number | "missing" = "missing";
+            try {
+              const st = await Deno.stat(path);
+              modeAtWrite = (st.mode ?? 0) & 0o777;
+            } catch { /* creating write */ }
+            events.push(
+              `write-secret:mode=${
+                modeAtWrite === "missing" ? "missing" : modeAtWrite.toString(8)
+              }`,
+            );
+            await origWrite.call(Deno, p, data, options);
+          })();
+        }
+      }
+      return origWrite.call(Deno, p, data, options);
+    }) as typeof Deno.writeTextFile;
+    Deno.chmod = ((p: string | URL, mode: number) => {
+      if (String(p) === path) events.push(`chmod:${(mode & 0o777).toString(8)}`);
+      return origChmod.call(Deno, p, mode);
+    }) as typeof Deno.chmod;
+
+    await writeSecretFile(path, "s3cret-payload\n");
+    assertEquals(events, [
+      "create-empty",
+      "chmod:600",
+      "write-secret:mode=600",
+    ]);
+    const st = await Deno.stat(path);
+    assertEquals((st.mode ?? 0) & 0o777, 0o600);
+    assertEquals(await Deno.readTextFile(path), "s3cret-payload\n");
+  } finally {
+    Deno.writeTextFile = origWrite;
+    Deno.chmod = origChmod;
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("secrets go to files, not argv, and the temp dir is cleaned up", async () => {
   const { dir, bin } = await fakeAnsible(
     `echo "ARGV: $@"
+prev=""
 for a in "$@"; do
+  if [ "$prev" = "--vault-password-file" ]; then
+    echo "VAULTMODE: $(stat -f '%Lp' "$a" 2>/dev/null || stat -c '%a' "$a")"
+  fi
   case "$a" in
-    @*) echo "EXTRAVARS: $(cat "$(echo "$a" | sed 's/^@//')")" ;;
+    @*)
+      f=$(echo "$a" | sed 's/^@//')
+      echo "EXTRAMODE: $(stat -f '%Lp' "$f" 2>/dev/null || stat -c '%a' "$f")"
+      echo "EXTRAVARS: $(cat "$f")"
+      ;;
   esac
+  prev="$a"
 done
 cat <<'EOF'
 PLAY RECAP ****
@@ -494,6 +562,8 @@ EOF`,
     );
     assert(!argvLine.includes("s3cr3t-sudo"), "become password in argv");
     assert(!argvLine.includes("s3cr3t-vault"), "vault password in argv");
+    assertStringIncludes(d.stdoutTail, "VAULTMODE: 600");
+    assertStringIncludes(d.stdoutTail, "EXTRAMODE: 600");
     assertStringIncludes(d.stdoutTail, "ansible_become_password");
   } finally {
     await Deno.remove(dir, { recursive: true });

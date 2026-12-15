@@ -272,6 +272,22 @@ export function redactSecrets(
 }
 
 /**
+ * Create an empty file, chmod 0600, then write the secret.
+ *
+ * Writing first would leave the payload on disk at the process umask (often
+ * 0644) until chmod runs. Exported so tests can assert that order without a
+ * live playbook.
+ */
+export async function writeSecretFile(
+  path: string,
+  content: string,
+): Promise<void> {
+  await Deno.writeTextFile(path, "");
+  await Deno.chmod(path, 0o600);
+  await Deno.writeTextFile(path, content);
+}
+
+/**
  * Run the playbook.
  *
  * Secrets go to 0600 files inside a 0700 temp dir, removed in `finally` — never
@@ -305,18 +321,15 @@ async function run(
       paths.privateKeyFile = `${tmp}/id_key`;
       // ssh refuses a key file with loose permissions, so chmod before writing
       // would be too late — create it, tighten it, then fill it.
-      await Deno.writeTextFile(paths.privateKeyFile, "");
-      await Deno.chmod(paths.privateKeyFile, 0o600);
       const withNewline = g.privateKey.endsWith("\n")
         ? g.privateKey
         : g.privateKey + "\n";
-      await Deno.writeTextFile(paths.privateKeyFile, withNewline);
+      await writeSecretFile(paths.privateKeyFile, withNewline);
     }
 
     if (g.vaultPassword) {
       paths.vaultPasswordFile = `${tmp}/vault-pass`;
-      await Deno.writeTextFile(paths.vaultPasswordFile, g.vaultPassword + "\n");
-      await Deno.chmod(paths.vaultPasswordFile, 0o600);
+      await writeSecretFile(paths.vaultPasswordFile, g.vaultPassword + "\n");
     }
 
     // become password rides in the extra-vars file so it stays out of argv
@@ -324,8 +337,7 @@ async function run(
     if (g.becomePassword) extra.ansible_become_password = g.becomePassword;
     if (Object.keys(extra).length > 0) {
       paths.extraVarsFile = `${tmp}/extra-vars.json`;
-      await Deno.writeTextFile(paths.extraVarsFile, JSON.stringify(extra));
-      await Deno.chmod(paths.extraVarsFile, 0o600);
+      await writeSecretFile(paths.extraVarsFile, JSON.stringify(extra));
     }
 
     const argv = buildArgs(mode, g, args, paths);
@@ -432,11 +444,16 @@ async function run(
  */
 export const model = {
   type: "@jamesakeech/ansible",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
       "Inline inventory is not forced through the YAML plugin; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "vault and become passwords are written only after the file is mode 0600",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
