@@ -198,7 +198,10 @@ async function hardcoverQuery<T>(
 
 // --- Raw response shapes (subsets of the Hardcover GraphQL schema) ---
 
-type RawContribution = { author?: { name?: string } | null };
+type RawContribution = {
+  author?: { name?: string } | null;
+  contributor_role?: { slug?: string | null } | null;
+};
 type RawBook = {
   id?: number;
   title?: string;
@@ -247,11 +250,17 @@ type RawMe = {
   flair?: string | null;
 };
 
-/** Author display names from a book's contributions, de-duplicated, in order. */
+/** True when this contribution is the author role (not illustrator, narrator, …). */
+function isAuthorContribution(c: RawContribution): boolean {
+  return c.contributor_role?.slug === "author";
+}
+
+/** Author-role display names from a book's contributions, de-duplicated, in order. */
 function authorNames(book: RawBook | null | undefined): string[] {
   const seen = new Set<string>();
   const names: string[] = [];
   for (const c of book?.contributions ?? []) {
+    if (!isAuthorContribution(c)) continue;
     const n = c.author?.name?.trim();
     if (n && !seen.has(n)) {
       seen.add(n);
@@ -278,7 +287,12 @@ async function fetchMe(ctx: ExecContext): Promise<RawMe> {
 /** Model definition for monitoring a user's Hardcover reading activity. */
 export const model = {
   type: "@jamesakeech/hardcover",
-  version: "2026.07.20.2",
+  version: "2026.12.16.1",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description: "authors are author-role contributions only",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     "profile": {
@@ -372,8 +386,12 @@ export const model = {
               book {
                 id title subtitle pages release_year slug
                 image { url }
-                contributions(order_by: { contributable_type: asc }) {
+                contributions(
+                  where: { contributor_role: { slug: { _eq: "author" } } }
+                  order_by: { contributable_type: asc }
+                ) {
                   author { name }
+                  contributor_role { slug }
                 }
               }
             }

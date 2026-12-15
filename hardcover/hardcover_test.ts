@@ -54,8 +54,14 @@ const USER_BOOK = {
     slug: "dune",
     image: { url: "https://assets.hardcover.app/dune.jpg" },
     contributions: [
-      { author: { name: "Frank Herbert" } },
-      { author: { name: "Frank Herbert" } },
+      {
+        author: { name: "Frank Herbert" },
+        contributor_role: { slug: "author" },
+      },
+      {
+        author: { name: "Frank Herbert" },
+        contributor_role: { slug: "author" },
+      },
     ],
   },
 };
@@ -163,6 +169,47 @@ Deno.test("sync_reads: maps a reading session keyed by id", async () => {
   assertEquals(written[0].data.progress, 1);
   assertEquals(written[0].data.title, "Dune");
   assertEquals(written[0].data.bookId, 555);
+});
+
+Deno.test("sync_books: authors exclude non-author contributions", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const mixed = {
+    ...USER_BOOK,
+    book: {
+      ...USER_BOOK.book,
+      contributions: [
+        {
+          author: { name: "Frank Herbert" },
+          contributor_role: { slug: "author" },
+        },
+        {
+          author: { name: "John Schoenherr" },
+          contributor_role: { slug: "illustrator" },
+        },
+        {
+          author: { name: "Scott Brick" },
+          contributor_role: { slug: "narrator" },
+        },
+        {
+          author: { name: "Michel Demuth" },
+          contributor_role: { slug: "translator" },
+        },
+      ],
+    },
+  };
+  await withFetch((body) => {
+    if (body.includes("user_books")) {
+      return { body: { data: { user_books: [mixed] } } };
+    }
+    return { body: { data: { me: [ME] } } };
+  }, async () => {
+    await methods.sync_books.execute({}, context);
+  });
+  const written = getWrittenResources();
+  assertEquals(written.length, 1);
+  assertEquals(written[0].data.authors, ["Frank Herbert"]);
 });
 
 Deno.test("sync_books: maxBooks stops early", async () => {
