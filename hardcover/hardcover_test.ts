@@ -107,6 +107,34 @@ async function withFetch(
   }
 }
 
+/** Context that can list stored rows and record `deleteResource` calls. */
+function contextWithStored(
+  stored: Array<{ name: string; specName: string }>,
+) {
+  const base = createModelTestContext({ globalArgs: GLOBAL });
+  const deleted: string[] = [];
+  const context = {
+    ...base.context,
+    modelType: "@jamesakeech/hardcover",
+    modelId: "hardcover-test",
+    deleteResource: (name: string) => {
+      deleted.push(name);
+      return Promise.resolve();
+    },
+    dataRepository: {
+      findAllForModel: () =>
+        Promise.resolve(
+          stored.map((row) => ({
+            name: row.name,
+            tags: { specName: row.specName },
+            lifecycle: "active",
+          })),
+        ),
+    },
+  };
+  return { context, deleted, getWrittenResources: base.getWrittenResources };
+}
+
 /** Default router: `me`, one page of user_books, one page of user_book_reads. */
 function route(body: string): RouteResult {
   if (body.includes("user_book_reads")) {
@@ -210,6 +238,33 @@ Deno.test("sync_books: authors exclude non-author contributions", async () => {
   const written = getWrittenResources();
   assertEquals(written.length, 1);
   assertEquals(written[0].data.authors, ["Frank Herbert"]);
+});
+
+Deno.test("sync_books: deletes a stored book absent from this response, not after a failed fetch", async () => {
+  const stored = [
+    { name: "ub-9999", specName: "book" },
+    { name: "ub-1001", specName: "book" },
+  ];
+  const success = contextWithStored(stored);
+  await withFetch(route, async () => {
+    await methods.sync_books.execute({}, success.context);
+  });
+  assertEquals(success.deleted, ["ub-9999"]);
+
+  const failed = contextWithStored(stored);
+  await withFetch((body) => {
+    if (body.includes("user_books")) {
+      return { status: 500, body: "upstream failed" };
+    }
+    return { body: { data: { me: [ME] } } };
+  }, async () => {
+    await assertRejects(
+      () => methods.sync_books.execute({}, failed.context),
+      Error,
+      "HTTP 500",
+    );
+  });
+  assertEquals(failed.deleted, []);
 });
 
 Deno.test("sync_books: maxBooks stops early", async () => {
