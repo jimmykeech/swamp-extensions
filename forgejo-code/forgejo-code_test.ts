@@ -243,7 +243,7 @@ Deno.test("list_tree: writes a prefixed tree snapshot with counts", async () => 
   assertEquals(written.length, 1);
   assertEquals(written[0].specName, "tree");
   // Prefixed so it cannot overwrite the base type's `repo`/`issues` snapshots.
-  assertEquals(written[0].name, "tree__o__r");
+  assertEquals(written[0].name, "tree__o__r__HEAD");
   assertEquals(dataOf(written[0]).fileCount, 5);
   assertEquals(dataOf(written[0]).dirCount, 1);
   assertEquals(dataOf(written[0]).sha, "deadbeef");
@@ -417,7 +417,7 @@ Deno.test("get_file: reads content into a slugged instance name", async () => {
   });
   const written = getWrittenResources();
   assertEquals(written[0].specName, "file");
-  assertEquals(written[0].name, "file__o__r__main.tf");
+  assertEquals(written[0].name, "file__o__r__HEAD__main.tf");
   assertEquals(dataOf(written[0]).content, 'resource "x" "y" {}\n');
   assertEquals(dataOf(written[0]).size, 20);
   assertEquals(dataOf(written[0]).truncated, false);
@@ -441,7 +441,7 @@ Deno.test("get_file: slug flattens separators in nested paths", async () => {
   });
   assertEquals(
     getWrittenResources()[0].name,
-    "file__o__r__modules_proxmox-vm_main.tf",
+    "file__o__r__HEAD__modules_proxmox-vm_main.tf",
   );
 });
 
@@ -502,6 +502,44 @@ Deno.test("get_file: throws a clear error when the file is absent", async () => 
   });
 });
 
+Deno.test("two refs of the same owner/repo/path produce different instance names", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const refs = ["main", "refs/heads/main"];
+  await withFetch(repoRouter(IAC_BLOBS), async () => {
+    for (const ref of refs) {
+      await methods.list_tree.execute(
+        parseArgs("list_tree", { owner: "o", repo: "r", ref }),
+        context,
+      );
+      await methods.get_file.execute(
+        parseArgs("get_file", {
+          owner: "o",
+          repo: "r",
+          path: "main.tf",
+          ref,
+        }),
+        context,
+      );
+      await methods.snapshot_code.execute(
+        parseArgs("snapshot_code", { owner: "o", repo: "r", ref }),
+        context,
+      );
+    }
+  });
+  const names = getWrittenResources().map((w) => w.name);
+  assertEquals(names, [
+    "tree__o__r__main",
+    "file__o__r__main__main.tf",
+    "code__o__r__main",
+    "tree__o__r__refs_heads_main",
+    "file__o__r__refs_heads_main__main.tf",
+    "code__o__r__refs_heads_main",
+  ]);
+  assertEquals(new Set(names).size, names.length);
+});
+
 // ── snapshot_code ─────────────────────────────────────────────────────────────
 
 Deno.test("snapshot_code: reads text files, excludes state and binaries by default", async () => {
@@ -516,7 +554,7 @@ Deno.test("snapshot_code: reads text files, excludes state and binaries by defau
   });
   const written = getWrittenResources();
   assertEquals(written[0].specName, "codebase");
-  assertEquals(written[0].name, "code__o__r");
+  assertEquals(written[0].name, "code__o__r__HEAD");
   const data = dataOf(written[0]);
   // Output is sorted by path so the snapshot reads like the repo.
   assertEquals(data.files.map((f: { path: string }) => f.path), [

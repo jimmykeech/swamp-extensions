@@ -45,10 +45,14 @@ Check `skipped` for omitted files and `truncated` for incomplete snapshots.
 ## Data
 
 ```text
-data.latest("forgejo", "tree__owner__repo").attributes.entries
-data.latest("forgejo", "code__owner__repo").attributes.files
-data.latest("forgejo", "file__owner__repo__terraform_main.tf").attributes.content
+data.latest("forgejo", "tree__owner__repo__HEAD").attributes.entries
+data.latest("forgejo", "code__owner__repo__HEAD").attributes.files
+data.latest("forgejo", "file__owner__repo__HEAD__terraform_main.tf").attributes.content
 ```
+
+The last segment of tree and codebase names, and the segment after the repo in
+file names, is a filesystem-safe slug of `ref`. `refs/heads/main` and `main` are
+different strings, so they do not share an instance.
 
 ## Limitations
 

@@ -265,15 +265,6 @@ type Context = {
 };
 
 /**
- * Instance names are prefixed per spec — the base model keys its snapshots
- * `owner__repo`, and instance names map straight to storage paths, so an
- * unprefixed `owner__repo` here would overwrite `repo`/`issues` data on disk.
- */
-function instanceName(spec: string, owner: string, repo: string): string {
-  return `${spec}__${owner}__${repo}`;
-}
-
-/**
  * Locale-independent path comparator — matches git's own byte ordering, so a
  * snapshot's file order is reproducible regardless of the host's locale.
  */
@@ -281,9 +272,26 @@ function byPath(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Collapse a file path into a filesystem-safe instance name fragment. */
+/** Collapse a path or ref into a filesystem-safe instance name fragment. */
 function pathSlug(path: string): string {
   return path.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120);
+}
+
+/**
+ * Instance names are prefixed per spec — the base model keys its snapshots
+ * `owner__repo`, and instance names map straight to storage paths, so an
+ * unprefixed `owner__repo` here would overwrite `repo`/`issues` data on disk.
+ * A slug of `ref` is included so two refs of the same repository do not
+ * overwrite each other; `refs/heads/main` and `main` stay distinct because
+ * they are different strings.
+ */
+function instanceName(
+  spec: string,
+  owner: string,
+  repo: string,
+  ref: string,
+): string {
+  return `${spec}__${owner}__${repo}__${pathSlug(ref)}`;
 }
 
 /** Page through `/git/trees/{ref}?recursive=1` until exhausted or capped. */
@@ -430,7 +438,7 @@ export const extension = {
         const files = entries.filter((e) => e.type === "blob");
         const handle = await context.writeResource(
           "tree",
-          instanceName("tree", args.owner, args.repo),
+          instanceName("tree", args.owner, args.repo, args.ref),
           {
             owner: args.owner,
             repo: args.repo,
@@ -483,7 +491,9 @@ export const extension = {
         const { content, truncated } = decodeCapped(bytes, args.max_bytes);
         const handle = await context.writeResource(
           "file",
-          `file__${args.owner}__${args.repo}__${pathSlug(args.path)}`,
+          `${instanceName("file", args.owner, args.repo, args.ref)}__${
+            pathSlug(args.path)
+          }`,
           {
             owner: args.owner,
             repo: args.repo,
@@ -659,7 +669,7 @@ export const extension = {
 
         const handle = await context.writeResource(
           "codebase",
-          instanceName("code", args.owner, args.repo),
+          instanceName("code", args.owner, args.repo, args.ref),
           {
             owner: args.owner,
             repo: args.repo,
