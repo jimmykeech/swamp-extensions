@@ -2,6 +2,7 @@ import { assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/asse
 import {
   assembleScan,
   collectPackages,
+  compareVersions,
   Finding,
   findingsFromGithub,
   findingsFromOsv,
@@ -144,6 +145,13 @@ Deno.test("compares versions numerically and keeps an unparsed range", () => {
   assertEquals(versionInRange("3.0.13", ">= 1.0.0, < 3.0.14"), true);
   assertEquals(versionInRange("3.0.14", ">= 1.0.0, < 3.0.14"), false);
   assertEquals(versionInRange("1.2.3", "before 1.2"), true);
+  assertEquals(compareVersions("1.2.3", "1.2.4") < 0, true);
+});
+
+Deno.test("treats a prerelease suffix as older than the release it is cut from", () => {
+  assertEquals(compareVersions("1.2.3-rc1", "1.2.3") < 0, true);
+  assertEquals(versionInRange("1.2.3-rc1", "< 1.2.3"), true);
+  assertEquals(compareVersions("1.2.3-rc1", "1.2.3-rc2") < 0, true);
 });
 
 Deno.test("does not version-match a Nix revision on the stripped upstream version", () => {

@@ -1173,7 +1173,7 @@ function packageNameAccepted(name: string): boolean {
     /^[A-Za-z][A-Za-z0-9.+_-]*$/.test(name);
 }
 
-function compareVersions(left: string, right: string): number {
+export function compareVersions(left: string, right: string): number {
   const leftTokens = versionTokens(left);
   const rightTokens = versionTokens(right);
   const length = Math.max(leftTokens.length, rightTokens.length);
@@ -1185,6 +1185,8 @@ function compareVersions(left: string, right: string): number {
     if (aNumber && bNumber) {
       const diff = Number(a) - Number(b);
       if (diff !== 0) return diff < 0 ? -1 : 1;
+    } else if (aNumber !== bNumber) {
+      return aNumber ? 1 : -1;
     } else if (a !== b) {
       return a < b ? -1 : 1;
     }
