@@ -151,7 +151,7 @@ async function dropUnwrittenVms(
 /** Model definition for standalone-ESXi guest inventory. */
 export const model = {
   type: "@jamesakeech/esxi/vm",
-  version: "2026.12.16.4",
+  version: "2026.12.16.5",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.12.16.1",
@@ -171,6 +171,11 @@ export const model = {
     toVersion: "2026.12.16.4",
     description:
       "VMX paths with shell metacharacters are skipped instead of expanded. Global arguments unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.5",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
