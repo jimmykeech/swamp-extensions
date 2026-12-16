@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jamesakeech/viking-memory"
+version: "2026.12.16.1"
+license: MIT
+description: "Read and write long-term memory on an OpenViking server. Recall assembles a memory block, search and list inspect the memories tree, remember stores a markdown file, and commit extracts memories from a conversation. The API key is read from a vault."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+behaviors:
+  - viking_memory.ts
+
+# Universal — the extension makes only HTTP calls.
+platforms: []
+
+labels:
+  - openviking
+  - memory
+  - viking
