@@ -42,8 +42,10 @@ export const GlobalArgsSchema = z.object({
       "is never written to any resource.",
   ),
   username: z.string().optional().describe(
-    "Controller web login, used only for reads the Open API does not expose " +
-      "(LAN networks, firewall ACLs, site settings). Omit to skip those.",
+    "Controller web login. Together with `password`, attempts a web login " +
+      "and records success as `webApiAvailable` on the controller resource. " +
+      "A failed login warns; Open API reads continue. These credentials do " +
+      "not add inventory fields.",
   ),
   password: z.string().optional().meta({ sensitive: true }).describe(
     "Password for `username`. Supply via a vault expression — it is never " +

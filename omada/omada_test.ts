@@ -16,6 +16,12 @@ import { buildChange, summariseAction } from "./_lib/omada/change.ts";
 import { OpenApiSession } from "./_lib/omada/client.ts";
 import { buildDrift, diffObject, render } from "./_lib/omada/drift.ts";
 import {
+  combineCollectionStates,
+  reconcileTrackedBaseline,
+  resolveTrackedKind,
+  trackedKindFromName,
+} from "./_lib/omada/collect.ts";
+import {
   apiMac,
   bool,
   deviceKind,
@@ -521,6 +527,93 @@ Deno.test("buildDrift reports an idle network as unchanged", async () => {
   );
   assertEquals(drift.changed, false);
   assertEquals(drift.changeCount, 0);
+});
+
+// --- unread collections vs drift --------------------------------------------
+
+Deno.test("trackedKindFromName reads the instanceName spec prefix", () => {
+  assertEquals(trackedKindFromName("device-aabbccddeeff"), "device");
+  assertEquals(trackedKindFromName("port-aabbccddeeff-3"), "switchPort");
+  assertEquals(trackedKindFromName("wan-aabb-wan1"), "wan");
+  assertEquals(trackedKindFromName("ssid-w1-home"), "ssid");
+  assertEquals(trackedKindFromName("site-default"), "site");
+  assertEquals(trackedKindFromName("site"), "site");
+  assertEquals(trackedKindFromName("client-aa"), undefined);
+});
+
+Deno.test("resolveTrackedKind treats a successful empty list as disappeared", () => {
+  // Real empty: the ports endpoint answered and there are none.
+  const resolved = resolveTrackedKind("read", ["port-sw-1", "port-sw-2"], []);
+  assertEquals(resolved.baselineNames, []);
+  assertEquals(resolved.disappeared, ["port-sw-1", "port-sw-2"]);
+});
+
+Deno.test("resolveTrackedKind keeps previous names when the collection was skipped", () => {
+  // includePorts: false — unread, not gone.
+  const resolved = resolveTrackedKind("skipped", ["port-sw-1", "port-sw-2"], []);
+  assertEquals(resolved.baselineNames, ["port-sw-1", "port-sw-2"]);
+  assertEquals(resolved.disappeared, []);
+});
+
+Deno.test("resolveTrackedKind keeps previous names when the read failed", () => {
+  const resolved = resolveTrackedKind("failed", ["ssid-w1-home"], []);
+  assertEquals(resolved.baselineNames, ["ssid-w1-home"]);
+  assertEquals(resolved.disappeared, []);
+});
+
+Deno.test("resolveTrackedKind unions a partial failed read with previous names", () => {
+  // One gateway answered, another did not — keep the unread WAN.
+  const resolved = resolveTrackedKind(
+    "failed",
+    ["wan-gw1-wan1", "wan-gw2-wan1"],
+    ["wan-gw1-wan1", "wan-gw1-wan2"],
+  );
+  assertEquals(resolved.disappeared, []);
+  assertEquals(resolved.baselineNames, [
+    "wan-gw1-wan1",
+    "wan-gw1-wan2",
+    "wan-gw2-wan1",
+  ]);
+});
+
+Deno.test("combineCollectionStates lets failed and skipped win over a read", () => {
+  assertEquals(combineCollectionStates(["read", "read"]), "read");
+  assertEquals(combineCollectionStates(["read", "skipped"]), "skipped");
+  assertEquals(combineCollectionStates(["read", "failed"]), "failed");
+  assertEquals(combineCollectionStates(["skipped", "failed"]), "failed");
+  assertEquals(combineCollectionStates([]), "read");
+});
+
+Deno.test("reconcileTrackedBaseline does not drop skipped ports from the next baseline", () => {
+  const { nextBaseline, retain } = reconcileTrackedBaseline(
+    ["device-ap", "port-sw-3", "site-default"],
+    ["device-ap", "site-default"],
+    {
+      device: "read",
+      site: "read",
+      switchPort: "skipped",
+      wan: "read",
+      ssid: "read",
+    },
+  );
+  assertEquals(nextBaseline, ["device-ap", "port-sw-3", "site-default"]);
+  assertEquals(retain, ["port-sw-3"]);
+});
+
+Deno.test("reconcileTrackedBaseline drops ports after a real empty read", () => {
+  const { nextBaseline, retain } = reconcileTrackedBaseline(
+    ["device-ap", "port-sw-3", "site-default"],
+    ["device-ap", "site-default"],
+    {
+      device: "read",
+      site: "read",
+      switchPort: "read",
+      wan: "read",
+      ssid: "read",
+    },
+  );
+  assertEquals(nextBaseline, ["device-ap", "site-default"]);
+  assertEquals(retain, []);
 });
 
 // --- transport --------------------------------------------------------------
