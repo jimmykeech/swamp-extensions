@@ -467,6 +467,15 @@ Deno.test("searchFoods marks a full page truncated when the server already cappe
   }
 });
 
+Deno.test("api-ready appliesTo is exactly the diary write methods", () => {
+  assertEquals(behavior.checks["api-ready"].appliesTo, [
+    "logFood",
+    "logExercise",
+    "logWater",
+    "logCheckIn",
+  ]);
+});
+
 Deno.test("api-ready fails when the key is rejected and passes when search succeeds", async () => {
   const denied = install((call) => {
     const path = new URL(call.url).pathname;

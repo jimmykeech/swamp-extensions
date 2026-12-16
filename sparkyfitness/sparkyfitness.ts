@@ -434,10 +434,15 @@ async function deleteExerciseEntry(
 /** Model for the signed-in user's SparkyFitness diary. */
 export const model = {
   type: "@jamesakeech/sparkyfitness",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description: "A full food-search page is marked truncated",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "The live API check runs only before diary writes; global arguments are unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgs,
@@ -487,6 +492,7 @@ export const model = {
     "api-ready": {
       description: "SparkyFitness answers /api/health and accepts the API key",
       labels: ["live"],
+      appliesTo: ["logFood", "logExercise", "logWater", "logCheckIn"],
       execute: async (context: CheckContext) => {
         const failure = await sparkyProbe(
           targetOf(context.globalArgs, context.signal),
