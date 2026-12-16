@@ -140,11 +140,17 @@ type Logger = {
 type ExecContext = {
   globalArgs: GlobalArgs;
   logger?: Logger;
+  definition?: { name: string };
   writeResource: (
     specName: string,
     name: string,
     data: Record<string, unknown>,
   ) => Promise<{ name: string }>;
+  deleteResource?: (instanceName: string) => Promise<void>;
+  readModelData?: (
+    modelName: string,
+    specName?: string,
+  ) => Promise<Array<{ name: string }>>;
 };
 
 /** A persisted-data handle returned from a method execution. */
@@ -325,6 +331,40 @@ function diskUsage(v: RawVolume): {
   return { bytesTotal, bytesUsed, bytesFree, usedPercent };
 }
 
+/**
+ * After a complete successful list, drop previously stored instances of
+ * `specName` that this run did not write. A failed fetch must not call this.
+ * Singleton records (`status`/`current`, `snapshotRequest`/`last`) are never
+ * passed here.
+ */
+async function dropMissing(
+  ctx: ExecContext,
+  specName: string,
+  kept: Iterable<string>,
+): Promise<void> {
+  if (!ctx.deleteResource) return;
+  const keep = new Set(kept);
+  const existing = await existingNames(ctx, specName);
+  for (const name of existing) {
+    if (!keep.has(name)) {
+      await ctx.deleteResource(name);
+    }
+  }
+}
+
+/** Instance names currently stored for `specName` on this model. */
+async function existingNames(
+  ctx: ExecContext,
+  specName: string,
+): Promise<string[]> {
+  const modelName = ctx.definition?.name;
+  if (!modelName || !ctx.readModelData) return [];
+  const records = await ctx.readModelData(modelName, specName);
+  return records
+    .map((r) => r.name)
+    .filter((n) => typeof n === "string" && n.length > 0);
+}
+
 /** Normalize a raw machine event into EventSchema shape plus a sortable ms key. */
 function normalizeEvent(
   e: RawEvent,
@@ -350,7 +390,13 @@ function normalizeEvent(
 /** Model definition for monitoring a Fly.io app and snapshotting its volumes. */
 export const model = {
   type: "@jamesakeech/fly/app",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
+  upgrades: [{
+    toVersion: "2026.12.16.3",
+    description:
+      "A full list removes volumes, snapshots, machine events, and org apps that are gone. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     "status": {
@@ -471,9 +517,12 @@ export const model = {
         const fetchedAt = new Date().toISOString();
         const volumes = await listVolumes(ctx, fetchedAt);
         const handles: DataHandle[] = [];
+        const kept: string[] = [];
         for (const v of volumes) {
           handles.push(await ctx.writeResource("volume", v.id, v));
+          kept.push(v.id);
         }
+        await dropMissing(ctx, "volume", kept);
         ctx.logger?.info("Recorded {count} volume(s)", {
           count: volumes.length,
         });
@@ -495,6 +544,7 @@ export const model = {
         const EVENT_LIMIT = 50;
         const MAX_RECENT = 20;
         const handles: DataHandle[] = [];
+        const kept: string[] = [];
         for (const m of machines) {
           const rawEvents = await flyGet<RawEvent[]>(
             apiBaseUrl,
@@ -525,10 +575,13 @@ export const model = {
             lastOomKilled: lastExit ? lastExit.oomKilled : null,
             recentEvents,
           };
+          const instance = m.id || "unknown";
           handles.push(
-            await ctx.writeResource("machineEvents", m.id || "unknown", record),
+            await ctx.writeResource("machineEvents", instance, record),
           );
+          kept.push(instance);
         }
+        await dropMissing(ctx, "machineEvents", kept);
         ctx.logger?.info("Recorded events for {count} machine(s)", {
           count: handles.length,
         });
@@ -572,9 +625,12 @@ export const model = {
           }
         }
         const handles: DataHandle[] = [];
+        const kept: string[] = [];
         for (const record of records) {
           handles.push(await ctx.writeResource("snapshot", record.id, record));
+          kept.push(record.id);
         }
+        await dropMissing(ctx, "snapshot", kept);
         ctx.logger?.info("Recorded {count} snapshot(s)", {
           count: handles.length,
         });
