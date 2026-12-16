@@ -54,8 +54,7 @@ export const model = {
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }, {
     toVersion: "2026.12.16.7",
-    description:
-      "The README states the absolute identity-file path rule.",
+    description: "The README states the absolute identity-file path rule.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   resources: {
