@@ -12,8 +12,9 @@
  * Unlike streaming services, Hardcover exposes the FULL persistent record of a
  * user's books and reads, so the `sync_*` methods re-pull the complete state on
  * each run and write idempotent records keyed by the Hardcover row id (re-runs
- * update in place rather than duplicating). Run on a schedule to keep the local
- * copy fresh and to capture reads as they finish.
+ * update in place rather than duplicating). A complete sync also deletes local
+ * `book` / `read` rows Hardcover no longer returns. Run on a schedule to keep
+ * the local copy fresh and to capture reads as they finish.
  *
  * Hardcover notes: the API is rate-limited to 60 requests/minute, tokens expire
  * ~yearly (reset Jan 1), and Hardcover asks that scripts send a descriptive
@@ -121,6 +122,14 @@ type Logger = {
   warning?: (msg: string, props?: Record<string, unknown>) => void;
 };
 
+/** One stored data row as returned by `dataRepository.findAllForModel`. */
+type StoredDatum = {
+  name?: string;
+  tags?: Record<string, string>;
+  lifecycle?: string;
+  isDeleted?: boolean;
+};
+
 /** Execution context passed to every method's `execute`. */
 type ExecContext = {
   globalArgs: GlobalArgs;
@@ -130,6 +139,15 @@ type ExecContext = {
     name: string,
     data: Record<string, unknown>,
   ) => Promise<{ name: string }>;
+  deleteResource?: (instanceName: string) => Promise<void>;
+  modelType?: unknown;
+  modelId?: string;
+  dataRepository?: {
+    findAllForModel?: (
+      type: unknown,
+      modelId: string,
+    ) => Promise<StoredDatum[]>;
+  };
 };
 
 /** A persisted-data handle returned from a method execution. */
@@ -198,7 +216,10 @@ async function hardcoverQuery<T>(
 
 // --- Raw response shapes (subsets of the Hardcover GraphQL schema) ---
 
-type RawContribution = { author?: { name?: string } | null };
+type RawContribution = {
+  author?: { name?: string } | null;
+  contributor_role?: { slug?: string | null } | null;
+};
 type RawBook = {
   id?: number;
   title?: string;
@@ -247,11 +268,17 @@ type RawMe = {
   flair?: string | null;
 };
 
-/** Author display names from a book's contributions, de-duplicated, in order. */
+/** True when this contribution is the author role (not illustrator, narrator, …). */
+function isAuthorContribution(c: RawContribution): boolean {
+  return c.contributor_role?.slug === "author";
+}
+
+/** Author-role display names from a book's contributions, de-duplicated, in order. */
 function authorNames(book: RawBook | null | undefined): string[] {
   const seen = new Set<string>();
   const names: string[] = [];
   for (const c of book?.contributions ?? []) {
+    if (!isAuthorContribution(c)) continue;
     const n = c.author?.name?.trim();
     if (n && !seen.has(n)) {
       seen.add(n);
@@ -262,6 +289,44 @@ function authorNames(book: RawBook | null | undefined): string[] {
 }
 
 const ME_QUERY = `query { me { id username name books_count pro flair } }`;
+
+/**
+ * After a complete library or read sync, drop local rows this run did not
+ * rewrite. No-op without `deleteResource` or a way to list stored names.
+ * Callers must not invoke this after a partial fetch (failed page, maxBooks /
+ * maxReads, or a statusId-filtered shelf).
+ */
+async function deleteUnwritten(
+  ctx: ExecContext,
+  specName: string,
+  writtenNames: Iterable<string>,
+): Promise<void> {
+  if (!ctx.deleteResource) return;
+  const list = ctx.dataRepository?.findAllForModel;
+  if (!list || ctx.modelType == null || ctx.modelId == null) return;
+  const kept = new Set(writtenNames);
+  const existing = await list(ctx.modelType, ctx.modelId);
+  const stale: string[] = [];
+  const seen = new Set<string>();
+  for (const row of existing) {
+    const name = row.name;
+    if (typeof name !== "string" || name.length === 0) continue;
+    if (seen.has(name) || kept.has(name)) continue;
+    if (row.isDeleted === true || row.lifecycle === "deleted") continue;
+    if (row.tags?.specName !== specName) continue;
+    seen.add(name);
+    stale.push(name);
+  }
+  for (const name of stale) {
+    await ctx.deleteResource(name);
+  }
+  if (stale.length > 0) {
+    ctx.logger?.info("Removed {count} {spec}(s) no longer on the shelf", {
+      count: stale.length,
+      spec: specName,
+    });
+  }
+}
 
 /** Resolve the authenticated user's id (and profile row) — verifies the token. */
 async function fetchMe(ctx: ExecContext): Promise<RawMe> {
@@ -278,7 +343,22 @@ async function fetchMe(ctx: ExecContext): Promise<RawMe> {
 /** Model definition for monitoring a user's Hardcover reading activity. */
 export const model = {
   type: "@jamesakeech/hardcover",
-  version: "2026.07.20.2",
+  version: "2026.12.16.3",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description: "authors are author-role contributions only",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "a full library sync removes books and reads that are no longer on the shelf",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     "profile": {
@@ -342,9 +422,10 @@ export const model = {
       description:
         "Pull the user's entire tracked library (all shelves) from Hardcover, " +
         "paginating through every user_book. Writes one `book` record per entry " +
-        "keyed by its Hardcover id, so re-runs update in place. Pass `statusId` " +
-        "to sync only one shelf (1 Want to Read, 2 Currently Reading, 3 Read, " +
-        "5 Did Not Finish).",
+        "keyed by its Hardcover id, so re-runs update in place. A complete " +
+        "unfiltered sync then deletes local books Hardcover no longer returns. " +
+        "Pass `statusId` to sync only one shelf (1 Want to Read, 2 Currently " +
+        "Reading, 3 Read, 5 Did Not Finish).",
       arguments: z.object({
         statusId: z.number().int().optional().describe(
           "Only sync books with this shelf status id (omit for all shelves)",
@@ -372,8 +453,12 @@ export const model = {
               book {
                 id title subtitle pages release_year slug
                 image { url }
-                contributions(order_by: { contributable_type: asc }) {
+                contributions(
+                  where: { contributor_role: { slug: { _eq: "author" } } }
+                  order_by: { contributable_type: asc }
+                ) {
                   author { name }
+                  contributor_role { slug }
                 }
               }
             }
@@ -438,6 +523,15 @@ export const model = {
           if (rows.length < PAGE_SIZE) break;
           offset += PAGE_SIZE;
         }
+        // Only a finished, unfiltered library pull may prune: a statusId
+        // filter or maxBooks cap is a partial shelf and must not wipe the rest.
+        if (typeof args.statusId !== "number" && args.maxBooks == null) {
+          await deleteUnwritten(
+            ctx,
+            "book",
+            handles.map((handle) => handle.name),
+          );
+        }
         ctx.logger?.info("Synced {count} book(s)", { count: handles.length });
         return { dataHandles: handles };
       },
@@ -447,8 +541,9 @@ export const model = {
         "Pull the user's reading sessions (user_book_reads) from Hardcover, " +
         "paginating through every read. Writes one `read` record per session " +
         "keyed by its Hardcover id with start/finish dates and progress, so " +
-        "re-runs update in place. Run on a schedule to capture reads as they " +
-        "finish.",
+        "re-runs update in place. A complete sync then deletes local reads " +
+        "Hardcover no longer returns. Run on a schedule to capture reads as " +
+        "they finish.",
       arguments: z.object({
         maxReads: z.number().int().min(1).optional().describe(
           "Stop after writing this many reads (omit for all reads)",
@@ -509,6 +604,13 @@ export const model = {
           }
           if (rows.length < PAGE_SIZE) break;
           offset += PAGE_SIZE;
+        }
+        if (args.maxReads == null) {
+          await deleteUnwritten(
+            ctx,
+            "read",
+            handles.map((handle) => handle.name),
+          );
         }
         ctx.logger?.info("Synced {count} read(s)", { count: handles.length });
         return { dataHandles: handles };
