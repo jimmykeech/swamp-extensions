@@ -459,7 +459,7 @@ async function verifyInputs(
 /** Bootstrap controller. Keep exactly one instance per project repository. */
 export const model = {
   type: "@jamesakeech/bootstrap",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.09.06.2",
     description:
@@ -494,6 +494,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "A schema-invalid project spec stays invalid-configuration; preserve specPath arguments and accepted baselines.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   reports: ["@jamesakeech/bootstrap/readiness"],
