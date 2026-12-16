@@ -1774,7 +1774,7 @@ async function runMatch(
 /** Dota 2 player stats from OpenDota, and the live population from Steam. */
 export const model = {
   type: "@jamesakeech/dota-2",
-  version: "2026.12.10.1",
+  version: "2026.12.16.1",
   globalArguments: GlobalArgsSchema,
   resources: {
     population: {
