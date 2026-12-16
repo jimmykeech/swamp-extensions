@@ -12,6 +12,7 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import {
   buildScript,
+  isSafeVmxPathName,
   parseAutostart,
   parseDuAll,
   parseEsxcliXml,
@@ -957,6 +958,26 @@ Deno.test("buildScript never cats raw disk data files", () => {
   assertEquals(script.includes("head -c 4096"), true);
   // Disk detail is genuinely optional, not always-on.
   assertEquals(buildScript(false).includes("du -ak"), false);
+});
+
+Deno.test("isSafeVmxPathName accepts ordinary paths and rejects shell metacharacters", () => {
+  assertEquals(isSafeVmxPathName("[datastore] folder/vm.vmx"), true);
+  assertEquals(isSafeVmxPathName("[data store] folder/vm.vmx"), true);
+  assertEquals(
+    isSafeVmxPathName("[datastore] folder/$(reboot)/vm.vmx"),
+    false,
+  );
+  assertEquals(isSafeVmxPathName('[datastore] folder/"vm.vmx'), false);
+});
+
+Deno.test("buildScript cats a VMX only after ds and rel pass okpart", () => {
+  const script = buildScript(false);
+  const okpartAt = script.indexOf("okpart");
+  const absAt = script.indexOf('abs="/vmfs/volumes/$ds/$rel"');
+  const catAt = script.indexOf('cat "$abs"');
+  assertEquals(okpartAt >= 0, true);
+  assertEquals(absAt > okpartAt, true);
+  assertEquals(catAt > absAt, true);
 });
 
 // ---------------------------------------------------------------------------

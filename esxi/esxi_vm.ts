@@ -151,7 +151,7 @@ async function dropUnwrittenVms(
 /** Model definition for standalone-ESXi guest inventory. */
 export const model = {
   type: "@jamesakeech/esxi/vm",
-  version: "2026.12.16.3",
+  version: "2026.12.16.4",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.12.16.1",
@@ -166,6 +166,11 @@ export const model = {
     toVersion: "2026.12.16.3",
     description:
       "inventory rewrites every guest and drops vm records that are gone. Global arguments unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.4",
+    description:
+      "VMX paths with shell metacharacters are skipped instead of expanded. Global arguments unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
