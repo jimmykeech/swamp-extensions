@@ -242,6 +242,19 @@ Deno.test("read returns frontmatter, tags, and wikilinks", async () => {
   });
 });
 
+Deno.test("list limit keeps the alphabetically first notes", async () => {
+  await withVault({
+    "m.md": "m\n",
+    "z/b.md": "b\n",
+    "a.md": "a\n",
+  }, async (root) => {
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const listed = await vaultFiles.list(vault, undefined, 1);
+    assertEquals(listed.notes.map((note) => note.path), ["a.md"]);
+    assertEquals(listed.truncated, true);
+  });
+});
+
 Deno.test("list skips hidden folders and non-markdown files", async () => {
   await withVault({
     "a.md": "a\n",

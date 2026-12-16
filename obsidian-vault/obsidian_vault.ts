@@ -15,7 +15,6 @@ import { z } from "npm:zod@4.1.12";
 const MAX_BYTES = 1_000_000;
 const DEFAULT_LIST_LIMIT = 500;
 const MAX_LIST_LIMIT = 5_000;
-const MAX_WALK = 20_000;
 const DEFAULT_SEARCH_LIMIT = 50;
 const MAX_SEARCH_LIMIT = 500;
 
@@ -1014,10 +1013,8 @@ async function listNotes(
   }
   const notes: z.infer<typeof CatalogNoteSchema>[] = [];
   const seen = new Set<string>();
-  let truncated = false;
 
   async function walk(directory: string, prefix: string): Promise<void> {
-    if (truncated) return;
     let real = directory;
     try {
       real = await Deno.realPath(directory);
@@ -1028,10 +1025,6 @@ async function listNotes(
     if (!inside(vault.rootReal, real) || seen.has(real)) return;
     seen.add(real);
     for await (const entry of Deno.readDir(real)) {
-      if (notes.length >= MAX_WALK) {
-        truncated = true;
-        return;
-      }
       if (entry.name.startsWith(".")) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const abs = path.join(real, entry.name);
@@ -1074,8 +1067,8 @@ async function listNotes(
 
   await walk(start, relativeFolder ?? "");
   notes.sort((a, b) => a.path.localeCompare(b.path));
-  const capped = Math.min(Math.max(limit, 1), MAX_WALK);
-  if (notes.length > capped) truncated = true;
+  const capped = Math.max(limit, 1);
+  const truncated = notes.length > capped;
   return { notes: notes.slice(0, capped), truncated };
 }
 
@@ -1096,7 +1089,7 @@ async function searchNotes(
   if (needle.includes("\n") || needle.includes("\r")) {
     throw new Error("Search query must be a single line.");
   }
-  const listed = await listNotes(vault, folder, MAX_WALK);
+  const listed = await listNotes(vault, folder, Number.MAX_SAFE_INTEGER);
   const capped = Math.min(Math.max(limit, 1), MAX_SEARCH_LIMIT);
   const matches: z.infer<typeof SearchMatchSchema>[] = [];
   let skipped = 0;
@@ -1505,7 +1498,7 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.6",
+  version: "2026.12.16.7",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -1533,6 +1526,12 @@ export const behavior = {
     {
       toVersion: "2026.12.16.6",
       description: "Use the on-disk spelling of a note path. No schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.7",
+      description:
+        "Page notes in path order after the full vault scan. No schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
