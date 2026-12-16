@@ -976,7 +976,7 @@ type Ctx = any;
  */
 export const model = {
   type: "@jamesakeech/technitium",
-  version: "2026.12.16.4",
+  version: "2026.12.16.5",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -995,6 +995,11 @@ export const model = {
   }, {
     toVersion: "2026.12.16.4",
     description: "A non-JSON HTTP 200 is a failed API call.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.5",
+    description:
+      "cluster_join documents that the joining node is replaced, not only its cluster secret. Global arguments unchanged.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
@@ -2584,9 +2589,10 @@ export const model = {
     cluster_join: {
       description:
         "Join this node to an existing cluster as a Secondary, authenticating " +
-        "against the PRIMARY. Overwrites any cluster config this node already " +
-        "carries, which is what makes it right after a restore has laid down " +
-        "a stale secret.",
+        "against the PRIMARY. Joining PERMANENTLY REPLACES this node's allowed " +
+        "zones, blocked zones, apps, settings, and admin users with the " +
+        "primary's copies — not only the cluster secret. After a restore, run " +
+        "it only when that replacement is intended.",
       arguments: z.object({
         primaryNodeIpAddress: z.string(),
         primaryNodeUrl: z.string().describe(

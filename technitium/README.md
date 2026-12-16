@@ -77,7 +77,9 @@ repeatable workflows.
 - Restore the TLS listener settings with `web_service_set_tls`.
 - Restore or replace the web service certificate. If its key changes, update any
   TLSA records that pin the old key.
-- Restore cluster membership with `cluster_init` and `cluster_join`.
+- Restore cluster membership with `cluster_init` and `cluster_join`. Joining
+  permanently replaces the joining node's allowed zones, blocked zones, apps,
+  settings, and admin users — not only the cluster secret.
 
 `cluster_state` reports the local node's view. Query each node when diagnosing a
 cluster.
@@ -85,6 +87,9 @@ cluster.
 **`cluster_init` creates a new shared secret.** Existing secondary nodes must
 rejoin afterward. `cluster_join` requires the primary's username and password,
 not an API token. Its `primaryNodeUrl` must use the primary's domain name.
+Joining permanently replaces this node's allowed zones, blocked zones, apps,
+settings, and admin users with the primary's copies — not only the cluster
+secret. After a restore, run it only when that replacement is intended.
 
 A joining node cannot contain a catalog zone. Remove the secondary's
 `SecondaryCatalog` copy before joining; preserve the primary's `Catalog` zone.
