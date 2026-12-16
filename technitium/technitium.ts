@@ -976,7 +976,7 @@ type Ctx = any;
  */
 export const model = {
   type: "@jamesakeech/technitium",
-  version: "2026.12.16.5",
+  version: "2026.12.16.6",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -1000,6 +1000,11 @@ export const model = {
     toVersion: "2026.12.16.5",
     description:
       "cluster_join documents that the joining node is replaced, not only its cluster secret. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.6",
+    description:
+      "the manifest declares license MIT. Global arguments unchanged.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
