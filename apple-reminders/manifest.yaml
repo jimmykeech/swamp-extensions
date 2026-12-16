@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jamesakeech/apple-reminders"
-version: "2026.12.16.1"
+version: "2026.12.16.17"
 license: MIT
 description: "Read and change Apple Reminders on this Mac. Lists reminder lists and reminders, and creates, updates, completes, or deletes a reminder through EventKit."
 
