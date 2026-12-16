@@ -1560,7 +1560,7 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.8",
+  version: "2026.12.16.9",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -1600,6 +1600,11 @@ export const behavior = {
       toVersion: "2026.12.16.8",
       description:
         "Move a deleted note into the vault trash. No schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.9",
+      description: "Log each method when it starts. No schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1669,6 +1674,7 @@ export const behavior = {
         args: { _discover?: () => Promise<DiscoveredVault[]> },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Listing Obsidian vaults");
         const fetchedAt = new Date().toISOString();
         const found = args._discover
           ? await args._discover()
@@ -1714,6 +1720,7 @@ export const behavior = {
         args: Target & { folder?: string; limit?: number },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Listing notes");
         const vault = await openVault(targetFrom(args, ctx));
         const listed = await listNotes(
           vault,
@@ -1747,6 +1754,7 @@ export const behavior = {
         file: z.string().min(1).describe("Note path relative to the vault."),
       }),
       execute: async (args: Target & { file: string }, ctx: Ctx) => {
+        ctx.logger?.info("Reading note {path}", { path: args.file });
         const vault = await openVault(targetFrom(args, ctx));
         const note = await readNote(vault, args.file);
         const handle = await ctx.writeResource(
@@ -1775,6 +1783,7 @@ export const behavior = {
         args: Target & { file: string; content?: string; overwrite?: boolean },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Writing note {path}", { path: args.file });
         const vault = await openVault(targetFrom(args, ctx));
         const written = await writeNote(
           vault,
@@ -1802,6 +1811,7 @@ export const behavior = {
         args: Target & { file: string; content: string; separator?: string },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Appending to note {path}", { path: args.file });
         const vault = await openVault(targetFrom(args, ctx));
         const written = await appendNote(
           vault,
@@ -1832,6 +1842,7 @@ export const behavior = {
         args: Target & { query: string; folder?: string; limit?: number },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Searching notes");
         const vault = await openVault(targetFrom(args, ctx));
         const found = await searchNotes(
           vault,
@@ -1880,6 +1891,7 @@ export const behavior = {
         },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Setting properties on {path}", { path: args.file });
         const vault = await openVault(targetFrom(args, ctx));
         const written = await setNoteProperties(
           vault,
@@ -1915,6 +1927,7 @@ export const behavior = {
         args: Target & { date?: string; create?: boolean; content?: string },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Opening daily note");
         const vault = await openVault(targetFrom(args, ctx));
         const written = await dailyNote(vault, {
           date: args.date,
@@ -1942,6 +1955,7 @@ export const behavior = {
         args: Target & { file: string; permanent?: boolean },
         ctx: Ctx,
       ) => {
+        ctx.logger?.info("Deleting note {path}", { path: args.file });
         const vault = await openVault(targetFrom(args, ctx));
         const removed = await deleteNote(
           vault,

@@ -508,6 +508,29 @@ Deno.test("daily format override replaces the plugin format", () => {
   );
 });
 
+Deno.test("read logs when it starts and does not log the note text", async () => {
+  await withVault({ "Hello.md": "secret body\n" }, async (root) => {
+    const { context } = createModelTestContext({
+      globalArgs: { vaultPath: root },
+    });
+    const messages: string[] = [];
+    (context as {
+      logger?: {
+        info: (message: string, props?: Record<string, unknown>) => void;
+      };
+    })
+      .logger = {
+        info: (message) => messages.push(message),
+      };
+    await methods.read.execute({ file: "Hello.md" }, context);
+    assertEquals(messages[0], "Reading note {path}");
+    assertEquals(
+      messages.some((message) => message.includes("secret body")),
+      false,
+    );
+  });
+});
+
 Deno.test("read records the note on the behavior", async () => {
   await withVault({ "Hello.md": "# Hello\n\n[[Other]]\n" }, async (root) => {
     const { context, getWrittenResources } = createModelTestContext({
