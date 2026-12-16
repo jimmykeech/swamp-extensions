@@ -292,6 +292,26 @@ Deno.test("setProperties updates a value, keeps the body, and removes a null key
   });
 });
 
+Deno.test("setProperties keeps the last duplicate frontmatter key", async () => {
+  const note = "---\ntitle: Old\ntitle: Kept\n---\nBody\n";
+  await withVault({ "note.md": note }, async (root) => {
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const read = await vaultFiles.read(vault, "note.md");
+    assertEquals(
+      read.properties.find((property) => property.key === "title")?.json,
+      JSON.stringify("Kept"),
+    );
+    const updated = await vaultFiles.setProperties(vault, "note.md", {
+      title: "New",
+    });
+    assertEquals(updated.result, "updated");
+    assertEquals(updated.note.content.match(/title:/g)?.length, 1);
+    assertStringIncludes(updated.note.content, "title: New");
+    assertEquals(updated.note.content.includes("title: Old"), false);
+    assertStringIncludes(updated.note.content, "Body");
+  });
+});
+
 Deno.test("a list of mappings stays nested", async () => {
   const note = "---\npeople:\n  - name: Ada\n---\nBody\n";
   await withVault({ "note.md": note }, async (root) => {

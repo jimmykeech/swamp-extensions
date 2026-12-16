@@ -576,10 +576,9 @@ function yamlLines(yaml: string): string[] {
 
 function findBlocks(lines: string[]): Block[] {
   const blocks: Block[] = [];
-  const seen = new Set<string>();
   for (let i = 0; i < lines.length; i++) {
     const match = lines[i].match(/^([A-Za-z_][\w-]*):(.*)$/);
-    if (!match || seen.has(match[1])) continue;
+    if (!match) continue;
     let end = i + 1;
     while (end < lines.length) {
       const line = lines[end];
@@ -591,7 +590,6 @@ function findBlocks(lines: string[]): Block[] {
       }
       break;
     }
-    seen.add(match[1]);
     blocks.push({ key: match[1], start: i, end });
     i = end - 1;
   }
@@ -749,31 +747,37 @@ function applyProperties(
     [];
   const additions: string[] = [];
   for (const [key, value] of Object.entries(updates)) {
-    const block = blocks.find((item) => item.key === key);
+    const matches = blocks.filter((item) => item.key === key);
+    const block = matches[matches.length - 1];
     if (!block) {
       if (value !== null) additions.push(...renderProperty(key, value));
       continue;
     }
-    const parsed = parseBlock(lines.slice(block.start, block.end));
+    const earlier = matches.slice(0, -1);
     if (value === null) {
-      replacements.push({ start: block.start, end: block.end, lines: [] });
+      for (const match of matches) {
+        replacements.push({ start: match.start, end: match.end, lines: [] });
+      }
       continue;
     }
+    const parsed = parseBlock(lines.slice(block.start, block.end));
     if (parsed.kind === "nested") {
       throw new Error(
         `Property ${key} is nested YAML. Edit that note directly, or remove it by setting ${key} to null.`,
       );
     }
-    const rendered = renderProperty(key, value);
-    const current = lines.slice(block.start, block.end);
-    if (
-      JSON.stringify(parsed.value) === JSON.stringify(value) &&
-      current.join("\n") === rendered.join("\n")
-    ) {
-      continue;
+    const same = JSON.stringify(parsed.value) === JSON.stringify(value);
+    if (same && earlier.length === 0) continue;
+    if (!same) {
+      replacements.push({
+        start: block.start,
+        end: block.end,
+        lines: renderProperty(key, value),
+      });
     }
-    if (JSON.stringify(parsed.value) === JSON.stringify(value)) continue;
-    replacements.push({ start: block.start, end: block.end, lines: rendered });
+    for (const match of earlier) {
+      replacements.push({ start: match.start, end: match.end, lines: [] });
+    }
   }
   if (replacements.length === 0 && additions.length === 0) {
     return { content, changed: false };
@@ -798,15 +802,23 @@ function propertiesOf(content: string): {
 } {
   const split = splitFrontmatter(content);
   const lines = yamlLines(split.yaml ?? "");
-  const properties: Array<{ key: string; json: string }> = [];
-  const nested: string[] = [];
+  const chosen = new Map<string, { nested: boolean; json: string }>();
   for (const block of findBlocks(lines)) {
     const parsed = parseBlock(lines.slice(block.start, block.end));
     if (parsed.kind === "nested") {
-      nested.push(block.key);
+      chosen.set(block.key, { nested: true, json: "" });
       continue;
     }
-    properties.push({ key: block.key, json: JSON.stringify(parsed.value) });
+    chosen.set(block.key, {
+      nested: false,
+      json: JSON.stringify(parsed.value),
+    });
+  }
+  const properties: Array<{ key: string; json: string }> = [];
+  const nested: string[] = [];
+  for (const [key, value] of chosen) {
+    if (value.nested) nested.push(key);
+    else properties.push({ key, json: value.json });
   }
   return { properties, nested };
 }
@@ -1411,12 +1423,17 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
       toVersion: "2026.12.16.2",
       description: "Version bump, no schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.3",
+      description: "Use the last duplicate frontmatter key. No schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
