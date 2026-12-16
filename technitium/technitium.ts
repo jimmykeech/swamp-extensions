@@ -253,6 +253,115 @@ export function rDataMatches(
   return true;
 }
 
+/**
+ * TTL to send on an update. Technitium's /zones/records/update defaults an
+ * omitted ttl to 3600, so an address change that left ttl unset would silently
+ * reset a longer live TTL. Preserve the live record's TTL when the caller
+ * does not set one.
+ */
+export function ttlToSendOnUpdate(
+  callerTtl: number | undefined,
+  liveTtl: number | undefined,
+): number | undefined {
+  return callerTtl !== undefined ? callerTtl : liveTtl;
+}
+
+/**
+ * Parameters for /zones/records/update from record_ensure. The current rData
+ * identifies the live record; new* carries the desired values. TTL is always
+ * the caller's value, or the live TTL when the caller omitted it.
+ */
+export function recordEnsureUpdateParams(args: {
+  domain: string;
+  type: string;
+  zone?: string;
+  callerTtl?: number;
+  liveTtl?: number;
+  currentRData: Record<string, unknown>;
+  newRData: Record<string, unknown>;
+}): Params {
+  const params: Params = { domain: args.domain, type: args.type };
+  if (args.zone) params.zone = args.zone;
+  const ttl = ttlToSendOnUpdate(args.callerTtl, args.liveTtl);
+  if (ttl !== undefined) params.ttl = ttl;
+  Object.assign(params, toWriteParams(args.type, args.currentRData));
+  Object.assign(params, toNewWriteParams(args.type, args.newRData));
+  return params;
+}
+
+/**
+ * Post-write check: same type, same rData, and if a TTL was sent, the live
+ * TTL must match it. Comparing rData alone hid Technitium resetting TTL to
+ * 3600 on an update that omitted ttl.
+ */
+export function recordMatchesAfterWrite(
+  type: string,
+  wantedRData: Record<string, unknown>,
+  live: { type: string; ttl?: number; rData: Record<string, unknown> },
+  sentTtl: number | undefined,
+): boolean {
+  return live.type.toUpperCase() === type.toUpperCase() &&
+    rDataMatches(type, wantedRData, live.rData) &&
+    (sentTtl === undefined || live.ttl === sentTtl);
+}
+
+type EnsureLiveRecord = {
+  type: string;
+  ttl?: number;
+  rData: Record<string, unknown>;
+};
+
+/**
+ * Same-type records a single-valued record_ensure must delete once the desired
+ * rData exists. multiValued true leaves siblings alone.
+ */
+export function recordEnsureStaleSiblings(
+  type: string,
+  wantedRData: Record<string, unknown>,
+  sameType: EnsureLiveRecord[],
+  multiValued: boolean | undefined,
+): EnsureLiveRecord[] {
+  if (multiValued === true) return [];
+  return sameType.filter((r) => !rDataMatches(type, wantedRData, r.rData));
+}
+
+/**
+ * Parameters for POST /zones/records/delete, matching record_delete.
+ */
+export function recordEnsureDeleteParams(args: {
+  domain: string;
+  type: string;
+  zone?: string;
+  rData: Record<string, unknown>;
+}): Params {
+  const params: Params = { domain: args.domain, type: args.type };
+  if (args.zone) params.zone = args.zone;
+  Object.assign(params, toWriteParams(args.type, args.rData));
+  return params;
+}
+
+/** Sibling deletes mean the name is no longer unchanged. */
+export function recordEnsureActionAfterSiblingDeletes(
+  action: "created" | "updated" | "unchanged",
+  deleted: number,
+): "created" | "updated" | "unchanged" {
+  if (deleted > 0 && action === "unchanged") return "updated";
+  return action;
+}
+
+/** True when every same-type record at the name is the desired rData. */
+export function recordEnsureOnlyDesiredRemains(
+  type: string,
+  wantedRData: Record<string, unknown>,
+  live: EnsureLiveRecord[],
+): boolean {
+  const sameType = live.filter((r) =>
+    r.type.toUpperCase() === type.toUpperCase()
+  );
+  return sameType.length > 0 &&
+    sameType.every((r) => rDataMatches(type, wantedRData, r.rData));
+}
+
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
@@ -284,9 +393,8 @@ function httpRequest(
   });
 }
 
-function buildRequest(g: GlobalArgsT, path: string, params: Params) {
+export function buildRequest(g: GlobalArgsT, path: string, params: Params) {
   const url = new URL(g.baseUrl.replace(/\/+$/, "") + API + path);
-  url.searchParams.set("token", g.apiToken);
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null) continue;
     url.searchParams.set(k, String(v));
@@ -304,9 +412,16 @@ function buildRequest(g: GlobalArgsT, path: string, params: Params) {
 /**
  * Technitium answers HTTP 200 with `{"status":"error"}` in the body, so a
  * transport success is not an operation success. Every call must unwrap.
+ * An HTML error page or other non-object body is also a failure: swallowing
+ * JSON.parse into `{}` used to look like success because it has no status.
  */
 export function unwrapEnvelope(parsed: unknown, context: string): Json {
-  const env = (parsed ?? {}) as Json;
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(
+      `Technitium ${context}: expected a JSON object with status "ok"`,
+    );
+  }
+  const env = parsed as Json;
   const status = String(env.status ?? "");
   if (status === "error") {
     throw new Error(
@@ -316,14 +431,20 @@ export function unwrapEnvelope(parsed: unknown, context: string): Json {
   if (status === "invalid-token") {
     throw new Error(`Technitium ${context}: invalid or expired API token`);
   }
+  if (status !== "ok") {
+    throw new Error(
+      `Technitium ${context}: expected status "ok"`,
+    );
+  }
   return (env.response ?? {}) as Json;
 }
 
-function safeJson(text: string): unknown {
+/** Parse a Technitium HTTP 200 body. A non-JSON body is a failed call. */
+export function safeJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    return {};
+    throw new Error("Technitium response is not JSON");
   }
 }
 
@@ -645,11 +766,12 @@ const RecordSpec = z.object({
   ),
   multiValued: z.boolean().optional().describe(
     "false (default): single-valued — an existing record of this type at " +
-      "this name is UPDATED to the desired rData. true: additive — leaves " +
-      "siblings alone and adds this exact rData if missing. Use true for " +
-      "round-robin A and multiple MX/NS; false for a host's own address, and " +
-      "false for a TLSA being repinned, where leaving the dead pin published " +
-      "alongside the live one would keep validating.",
+      "this name is UPDATED to the desired rData, then every other same-type " +
+      "record at that name whose rData does not match is deleted. true: " +
+      "additive — leaves siblings alone and adds this exact rData if missing. " +
+      "Use true for round-robin A and multiple MX/NS; false for a host's own " +
+      "address, and false for a TLSA being repinned, where leaving the dead " +
+      "pin published alongside the live one would keep validating.",
   ),
 });
 
@@ -854,7 +976,37 @@ type Ctx = any;
  */
 export const model = {
   type: "@jamesakeech/technitium",
-  version: "2026.08.15.1",
+  version: "2026.12.16.6",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "The API token is sent only in the Authorization header. Global arguments are unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "A record update preserves the live TTL when the caller does not set one.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "A single-value record_ensure deletes stale same-type siblings.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.4",
+    description: "A non-JSON HTTP 200 is a failed API call.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.5",
+    description:
+      "cluster_join documents that the joining node is replaced, not only its cluster secret. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.6",
+    description:
+      "the manifest declares license MIT. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
 
   resources: {
@@ -1178,6 +1330,7 @@ export const model = {
           );
 
           let action: "created" | "updated" | "unchanged";
+          let sentTtl: number | undefined;
 
           if (exact) {
             action = "unchanged";
@@ -1186,18 +1339,24 @@ export const model = {
             // Retarget the existing record: Technitium matches on its CURRENT
             // rData, and the desired values ride in the new* parameters.
             const current = sameType[0];
-            const params: Params = { domain: spec.domain, type };
-            if (args.zone) params.zone = args.zone;
-            if (spec.ttl !== undefined) params.ttl = spec.ttl;
-            Object.assign(params, toWriteParams(type, current.rData));
-            Object.assign(params, toNewWriteParams(type, spec.rData));
+            const params = recordEnsureUpdateParams({
+              domain: spec.domain,
+              type,
+              zone: args.zone,
+              callerTtl: spec.ttl,
+              liveTtl: current.ttl,
+              currentRData: current.rData,
+              newRData: spec.rData,
+            });
+            sentTtl = typeof params.ttl === "number" ? params.ttl : undefined;
             await apiCall(g, "POST", "/zones/records/update", params);
             action = "updated";
             tally.updated++;
           } else {
             const params: Params = { domain: spec.domain, type };
             if (args.zone) params.zone = args.zone;
-            if (spec.ttl !== undefined) params.ttl = spec.ttl;
+            sentTtl = spec.ttl;
+            if (sentTtl !== undefined) params.ttl = sentTtl;
             Object.assign(params, toWriteParams(type, spec.rData));
             await apiCall(g, "POST", "/zones/records/add", params);
             action = "created";
@@ -1206,19 +1365,67 @@ export const model = {
 
           // Read back through the SAME normalisation used to write. Comparing
           // raw keys here is what made the upstream report false failures.
+          // TTL is part of the check when we sent one — Technitium defaults
+          // omitted update ttl to 3600, which rData-only comparison hid.
+          let afterWrite: LiveRecord[] | undefined;
           if (action !== "unchanged") {
-            const after = await getDomainRecords(g, spec.domain, args.zone);
-            const ok = after.some((r) =>
-              r.type.toUpperCase() === type &&
-              rDataMatches(type, spec.rData, r.rData)
+            afterWrite = await getDomainRecords(g, spec.domain, args.zone);
+            const ok = afterWrite.some((r) =>
+              recordMatchesAfterWrite(type, spec.rData, r, sentTtl)
             );
             if (!ok) {
               throw new Error(
                 `record_ensure ${action} ${type} ${spec.domain} but the ` +
                   `read-back does not show it — wanted ${
                     JSON.stringify(toReadShape(type, spec.rData))
-                  }`,
+                  }` +
+                  (sentTtl !== undefined ? ` ttl ${sentTtl}` : ""),
               );
+            }
+          }
+
+          // Single-valued: the desired rData existing is not enough if a
+          // stale same-type sibling still answers. Delete those, then read
+          // back that only the desired rData remains for this type.
+          if (spec.multiValued !== true) {
+            const current = afterWrite ?? live;
+            const stale = recordEnsureStaleSiblings(
+              type,
+              spec.rData,
+              current.filter((r) => r.type.toUpperCase() === type),
+              spec.multiValued,
+            );
+            for (const sibling of stale) {
+              await apiCall(
+                g,
+                "POST",
+                "/zones/records/delete",
+                recordEnsureDeleteParams({
+                  domain: spec.domain,
+                  type,
+                  zone: args.zone,
+                  rData: sibling.rData,
+                }),
+              );
+            }
+            if (stale.length > 0) {
+              const next = recordEnsureActionAfterSiblingDeletes(
+                action,
+                stale.length,
+              );
+              if (action === "unchanged" && next !== action) {
+                tally.unchanged--;
+                tally.updated++;
+              }
+              action = next;
+              const final = await getDomainRecords(g, spec.domain, args.zone);
+              if (!recordEnsureOnlyDesiredRemains(type, spec.rData, final)) {
+                throw new Error(
+                  `record_ensure ${action} ${type} ${spec.domain} but ` +
+                    `same-type siblings remain besides ` +
+                    JSON.stringify(toReadShape(type, spec.rData)),
+                );
+              }
             }
           }
 
@@ -2387,9 +2594,10 @@ export const model = {
     cluster_join: {
       description:
         "Join this node to an existing cluster as a Secondary, authenticating " +
-        "against the PRIMARY. Overwrites any cluster config this node already " +
-        "carries, which is what makes it right after a restore has laid down " +
-        "a stale secret.",
+        "against the PRIMARY. Joining PERMANENTLY REPLACES this node's allowed " +
+        "zones, blocked zones, apps, settings, and admin users with the " +
+        "primary's copies — not only the cluster secret. After a restore, run " +
+        "it only when that replacement is intended.",
       arguments: z.object({
         primaryNodeIpAddress: z.string(),
         primaryNodeUrl: z.string().describe(

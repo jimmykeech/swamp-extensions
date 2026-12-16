@@ -57,10 +57,12 @@ swamp model method run dns-primary record_ensure \
   --input 'records=[{"domain":"app.example.com","type":"A","ttl":300,"rData":{"ipAddress":"192.0.2.20"}}]'
 ```
 
-Each record requires `domain`, `type`, and `rData`; `ttl` is optional.
+Each record requires `domain`, `type`, and `rData`; `ttl` is optional. An
+update that omits `ttl` keeps the live record's TTL.
 `multiValued` defaults to `false`, which updates an existing record of the same
-type at that name. Set it to `true` to add a value while keeping sibling
-records, such as round-robin addresses or multiple MX records.
+type at that name and deletes other same-type records whose rData does not
+match. Set it to `true` to add a value while keeping sibling records, such as
+round-robin addresses or multiple MX records.
 
 `rData` accepts the server's read or write field names. Type-specific mapping
 handles differences for TLSA, SSHFP, and URI records. `record_add` fails if the
@@ -75,7 +77,9 @@ repeatable workflows.
 - Restore the TLS listener settings with `web_service_set_tls`.
 - Restore or replace the web service certificate. If its key changes, update any
   TLSA records that pin the old key.
-- Restore cluster membership with `cluster_init` and `cluster_join`.
+- Restore cluster membership with `cluster_init` and `cluster_join`. Joining
+  permanently replaces the joining node's allowed zones, blocked zones, apps,
+  settings, and admin users — not only the cluster secret.
 
 `cluster_state` reports the local node's view. Query each node when diagnosing a
 cluster.
@@ -83,6 +87,9 @@ cluster.
 **`cluster_init` creates a new shared secret.** Existing secondary nodes must
 rejoin afterward. `cluster_join` requires the primary's username and password,
 not an API token. Its `primaryNodeUrl` must use the primary's domain name.
+Joining permanently replaces this node's allowed zones, blocked zones, apps,
+settings, and admin users with the primary's copies — not only the cluster
+secret. After a restore, run it only when that replacement is intended.
 
 A joining node cannot contain a catalog zone. Remove the secondary's
 `SecondaryCatalog` copy before joining; preserve the primary's `Catalog` zone.
