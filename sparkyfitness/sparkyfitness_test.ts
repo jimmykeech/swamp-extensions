@@ -407,6 +407,75 @@ Deno.test("searchFoods keeps the limit and deleteFoodEntry removes the stored ro
   }
 });
 
+Deno.test("searchFoods marks a full page truncated when the server already capped", async () => {
+  const otherFoodId = "44444444-4444-4444-8444-444444444444";
+  const full = context();
+  const fullHttp = install(() => ({
+    status: 200,
+    body: {
+      searchResults: [
+        { id: foodId, name: "Oats" },
+        { id: otherFoodId, name: "Oat milk" },
+      ],
+    },
+  }));
+  try {
+    await behavior.methods.searchFoods.execute(
+      { query: "oat", limit: 2 },
+      full.value,
+    );
+    assertEquals(full.written[0].data.truncated, true);
+    assertEquals(full.written[0].data.returned, 2);
+    assertEquals(full.written[0].data.count, 2);
+  } finally {
+    fullHttp.restore();
+  }
+
+  const capped = context();
+  const cappedHttp = install(() => ({
+    status: 200,
+    body: {
+      searchResults: [{ id: foodId, name: "Oats" }],
+      item_display_limit: 1,
+    },
+  }));
+  try {
+    await behavior.methods.searchFoods.execute(
+      { query: "oat", limit: 20 },
+      capped.value,
+    );
+    assertEquals(capped.written[0].data.truncated, true);
+    assertEquals(capped.written[0].data.returned, 1);
+  } finally {
+    cappedHttp.restore();
+  }
+
+  const short = context();
+  const shortHttp = install(() => ({
+    status: 200,
+    body: { searchResults: [{ id: foodId, name: "Oats" }] },
+  }));
+  try {
+    await behavior.methods.searchFoods.execute(
+      { query: "oat", limit: 20 },
+      short.value,
+    );
+    assertEquals(short.written[0].data.truncated, false);
+    assertEquals(short.written[0].data.returned, 1);
+  } finally {
+    shortHttp.restore();
+  }
+});
+
+Deno.test("api-ready appliesTo is exactly the diary write methods", () => {
+  assertEquals(behavior.checks["api-ready"].appliesTo, [
+    "logFood",
+    "logExercise",
+    "logWater",
+    "logCheckIn",
+  ]);
+});
+
 Deno.test("api-ready fails when the key is rejected and passes when search succeeds", async () => {
   const denied = install((call) => {
     const path = new URL(call.url).pathname;
