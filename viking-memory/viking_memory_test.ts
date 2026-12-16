@@ -159,10 +159,31 @@ Deno.test("search without a session uses find and scoped memories", async () => 
   assertEquals(written[0].specName, "searchRun");
   assertEquals(written[0].data.total, 3);
   assertEquals(written[0].data.returned, 1);
-  assertEquals(written[0].data.truncated, true);
+  assertEquals(written[0].data.truncated, false);
   assertEquals(written[1].specName, "hit");
   assertEquals(written[1].data.uri, "viking://user/me/memories/preferences/coffee.md");
   assertEquals(written[1].data.abstract, "Takes coffee black.");
+});
+
+Deno.test("search keeps only the requested number of memory hits", async () => {
+  const { context, getWrittenResources } = createModelTestContext({ globalArgs: GLOBAL });
+  await withFetch(() =>
+    ok({
+      memories: [
+        { uri: "viking://user/me/memories/a.md", context_type: "memory", score: 0.9, abstract: "a" },
+        { uri: "viking://user/me/memories/b.md", context_type: "memory", score: 0.2, abstract: "b" },
+      ],
+      resources: [],
+      skills: [],
+      total: 2,
+    }), async () => {
+    await methods.search.execute({ query: "notes", limit: 1 }, context);
+  });
+  const written = getWrittenResources();
+  assertEquals(written.length, 2);
+  assertEquals(written[0].data.returned, 1);
+  assertEquals(written[0].data.truncated, true);
+  assertEquals(written[1].data.uri, "viking://user/me/memories/a.md");
 });
 
 Deno.test("search with a session uses list mode", async () => {
@@ -206,6 +227,10 @@ Deno.test("list pages until the cap and skips dotfiles", async () => {
   assertEquals(written[0].data.truncated, true);
   assertEquals(written.length, 2);
   assertEquals(written[1].data.name, "coffee.md");
+  assertEquals(
+    written[1].data.parentUri,
+    "viking://user/me/memories/preferences",
+  );
   assertEquals(written[1].data.truncated, true);
 });
 
@@ -405,5 +430,15 @@ Deno.test("reachable passes only when ready and the key can list memories", asyn
     assertEquals(result.pass, false);
     assertStringIncludes(result.errors[0], "[REDACTED]");
     assertEquals(result.errors[0].includes("super-secret-key"), false);
+  });
+  await withFetch((seen) => {
+    if (seen.url.endsWith("/ready")) return ok({ status: "ready" });
+    return {
+      status: 404,
+      json: { status: "error", error: { code: "NOT_FOUND", message: "missing" } },
+    };
+  }, async () => {
+    const result = await checks.reachable.execute({ globalArgs: GLOBAL });
+    assertEquals(result.pass, true);
   });
 });

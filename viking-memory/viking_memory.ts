@@ -451,7 +451,13 @@ function resolveMemoryUri(
 }
 
 function secretsOf(args: GlobalArgs): string[] {
-  return [args.apiKey, args.account ?? "", args.user ?? ""];
+  return [args.apiKey];
+}
+
+/** Directory that contains a Viking URI. */
+function parentOf(uri: string): string {
+  const index = uri.lastIndexOf("/");
+  return index > "viking://".length ? uri.slice(0, index) : uri;
 }
 
 function headersOf(args: GlobalArgs, json: boolean): Headers {
@@ -628,11 +634,24 @@ async function reachable(ctx: CheckContext) {
       { method: "GET", path: "/ready" },
       ctx.signal,
     );
-    const listed = await requestEnvelope(ctx.globalArgs, {
-      method: "GET",
-      path: "/api/v1/fs/ls",
-      query: { uri: MEMORIES_ROOT, simple: true, abs_limit: 1, node_limit: 1 },
-    }, ctx.signal);
+    let listed: Envelope;
+    try {
+      listed = await requestEnvelope(ctx.globalArgs, {
+        method: "GET",
+        path: "/api/v1/fs/ls",
+        query: {
+          uri: MEMORIES_ROOT,
+          simple: true,
+          abs_limit: 1,
+          node_limit: 1,
+        },
+      }, ctx.signal);
+    } catch (error) {
+      if (error instanceof VikingHttpError && error.status === 404) {
+        return { pass: true };
+      }
+      throw error;
+    }
     if (
       !Array.isArray(listed.result) && asRecord(listed.result) === null &&
       listed.result !== null
@@ -752,48 +771,50 @@ async function search(args: SearchArgsType, ctx: MethodContext) {
   }, ctx.signal);
   const record = asRecord(result);
   const hits = collectHits(result);
+  const kept = hits.slice(0, limit);
   const total = intField(record?.total) ?? hits.length;
-  const truncated = total > hits.length;
+  // `total` counts every returned context, including ones this method skips.
+  // Truncation means memory hits were left out of this page.
+  const truncated = hits.length > kept.length;
   const fetchedAt = new Date().toISOString();
-  const handles = [];
-  handles.push(
-    await ctx.writeResource(
-      "searchRun",
-      "latest",
-      data(SearchRunSchema.parse({
+  const searchRun = SearchRunSchema.parse({
+    query: args.query,
+    targetUri,
+    total,
+    returned: kept.length,
+    truncated,
+    fetchedAt,
+  });
+  const storedHits = kept.flatMap((hit) => {
+    const uri = textField(hit.uri);
+    if (!uri) return [];
+    return [{
+      name: instanceKey("hit", uri),
+      data: HitSchema.parse({
+        uri,
+        contextType: "memory",
+        score: numberField(hit.score),
+        level: intField(hit.level),
+        abstract: textField(hit.abstract),
+        category: textField(hit.category),
         query: args.query,
-        targetUri,
         total,
-        returned: hits.length,
         truncated,
         fetchedAt,
-      })),
-    ),
+      }),
+    }];
+  });
+  const handles = [];
+  handles.push(
+    await ctx.writeResource("searchRun", "latest", data(searchRun)),
   );
-  for (const hit of hits) {
-    const uri = textField(hit.uri);
-    if (!uri) continue;
+  for (const hit of storedHits) {
     handles.push(
-      await ctx.writeResource(
-        "hit",
-        instanceKey("hit", uri),
-        data(HitSchema.parse({
-          uri,
-          contextType: "memory",
-          score: numberField(hit.score),
-          level: intField(hit.level),
-          abstract: textField(hit.abstract),
-          category: textField(hit.category),
-          query: args.query,
-          total,
-          truncated,
-          fetchedAt,
-        })),
-      ),
+      await ctx.writeResource("hit", hit.name, data(hit.data)),
     );
   }
   log(ctx, "Searched OpenViking memories", {
-    returned: hits.length,
+    returned: kept.length,
     truncated,
   });
   return { dataHandles: handles };
@@ -850,29 +871,25 @@ async function listMemories(args: ListArgsType, ctx: MethodContext) {
   }
   if (!truncated && sawMore && collected.length >= limit) truncated = true;
   const fetchedAt = new Date().toISOString();
+  const listing = ListingSchema.parse({
+    uri,
+    count: collected.length,
+    truncated,
+    fetchedAt,
+  });
+  const files = collected.map((file) => ({
+    name: instanceKey("file", file.uri),
+    data: FileSchema.parse({
+      ...file,
+      parentUri: parentOf(file.uri),
+      truncated,
+      fetchedAt,
+    }),
+  }));
   const handles = [];
-  handles.push(
-    await ctx.writeResource(
-      "listing",
-      "latest",
-      data(ListingSchema.parse({
-        uri,
-        count: collected.length,
-        truncated,
-        fetchedAt,
-      })),
-    ),
-  );
-  for (const file of collected) {
-    handles.push(
-      await ctx.writeResource(
-        "file",
-        instanceKey("file", file.uri),
-        data(
-          FileSchema.parse({ ...file, parentUri: uri, truncated, fetchedAt }),
-        ),
-      ),
-    );
+  handles.push(await ctx.writeResource("listing", "latest", data(listing)));
+  for (const file of files) {
+    handles.push(await ctx.writeResource("file", file.name, data(file.data)));
   }
   log(ctx, "Listed OpenViking memories", {
     count: collected.length,
@@ -884,7 +901,7 @@ async function listMemories(args: ListArgsType, ctx: MethodContext) {
 /** Read one memory file. */
 async function readMemory(args: ReadArgsType, ctx: MethodContext) {
   const uri = resolveMemoryUri(args.uri, { file: true, allowRoot: false });
-  log(ctx, "Reading an OpenViking memory");
+  log(ctx, "Reading an OpenViking memory", { uri });
   const content = await requestResult(ctx.globalArgs, {
     method: "GET",
     path: "/api/v1/content/read",
@@ -914,7 +931,7 @@ async function readMemory(args: ReadArgsType, ctx: MethodContext) {
 async function remember(args: RememberArgsType, ctx: MethodContext) {
   const uri = resolveMemoryUri(args.path, { file: true, allowRoot: false });
   const mode = args.mode ?? "replace";
-  log(ctx, "Writing an OpenViking memory", { mode });
+  log(ctx, "Writing an OpenViking memory", { uri, mode });
   const result = asRecord(
     await requestResult(ctx.globalArgs, {
       method: "POST",
@@ -959,7 +976,7 @@ async function forget(args: ForgetArgsType, ctx: MethodContext) {
       "Pass recursive=true to delete a memory directory. The memories root cannot be deleted.",
     );
   }
-  log(ctx, "Deleting an OpenViking memory", { recursive });
+  log(ctx, "Deleting an OpenViking memory", { uri, recursive });
   let alreadyGone = false;
   try {
     await requestResult(ctx.globalArgs, {
@@ -1018,6 +1035,20 @@ async function record(args: RecordArgsType, ctx: MethodContext) {
         })),
       },
     }, ctx.signal);
+    const handle = await ctx.writeResource(
+      "session",
+      `session-${sessionId}`,
+      data(SessionSchema.parse({
+        sessionId,
+        uri,
+        added: args.messages.length,
+        fetchedAt: new Date().toISOString(),
+      })),
+    );
+    log(ctx, "Recorded OpenViking session messages", {
+      added: args.messages.length,
+    });
+    return { dataHandles: [handle] };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (sessionId && !args.sessionId) {
@@ -1027,20 +1058,6 @@ async function record(args: RecordArgsType, ctx: MethodContext) {
     }
     throw error;
   }
-  const handle = await ctx.writeResource(
-    "session",
-    `session-${sessionId}`,
-    data(SessionSchema.parse({
-      sessionId,
-      uri,
-      added: args.messages.length,
-      fetchedAt: new Date().toISOString(),
-    })),
-  );
-  log(ctx, "Recorded OpenViking session messages", {
-    added: args.messages.length,
-  });
-  return { dataHandles: [handle] };
 }
 
 /** Archive a session so OpenViking can extract long-term memories. */
@@ -1093,7 +1110,13 @@ async function extraction(args: ExtractionArgsType, ctx: MethodContext) {
 /** OpenViking memory behavior. */
 export const behavior = {
   type: "@jamesakeech/viking-memory",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
+  upgrades: [{
+    toVersion: "2026.12.16.2",
+    description:
+      "Correct search truncation and listed parent paths. Global arguments are unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     recall: {
