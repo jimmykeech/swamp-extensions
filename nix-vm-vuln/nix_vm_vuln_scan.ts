@@ -21,8 +21,42 @@ export const model = {
   // Literals so the registry catalog lists this behavior. Keep them equal to
   // nixVmVulnScanType and nixVmVulnReportName in nix_vm_vuln.ts.
   type: "@jamesakeech/nix-vm-vuln-scan",
-  version: "2026.11.26.1",
+  version: "2026.12.16.7",
   globalArguments: GlobalArgs,
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "Hydrate OSV querybatch vulnerability ids before matching affected packages.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "A Nix -<integer> revision is not reported as a version match on the stripped upstream version.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description: "SSH requires sshUser and checks host keys.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.4",
+    description:
+      "A prerelease suffix compares older than the release it is cut from.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.5",
+    description:
+      "Store paths also match the upstream pname immediately before the version.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.6",
+    description:
+      "GitHub advisories without a parsed version range are not reported.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.7",
+    description: "The README states the absolute identity-file path rule.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   resources: {
     vulnerabilityScan: {
       description:

@@ -2,6 +2,7 @@ import { assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/asse
 import {
   assembleScan,
   collectPackages,
+  compareVersions,
   Finding,
   findingsFromGithub,
   findingsFromOsv,
@@ -11,6 +12,7 @@ import {
   osvQueries,
   parseInventory,
   parseStorePath,
+  queryOsv,
   renderVulnerabilityReport,
   runScan,
   sshCommandArgs,
@@ -25,7 +27,7 @@ import {
 const closure = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-guest-26.05";
 const target: SshTarget = {
   host: "192.0.2.10",
-  sshUser: "jimmykeech",
+  sshUser: "example",
   port: 22,
   identityFile: "",
 };
@@ -122,23 +124,65 @@ Deno.test("rejects a host that is not NixOS and a target that is not a host name
   assertStringIncludes(message, "not a running NixOS system");
   assertEquals(targetErrors({ ...target, host: "evil;touch /tmp/x" }), ["SSH target is not a host name"]);
   assertEquals(targetErrors({ ...target, host: "" }), ["host is required"]);
+  assertEquals(targetErrors({ ...target, sshUser: "" }), ["set sshUser"]);
   assertEquals(targetErrors({ ...target, identityFile: "../id_rsa" }), ["SSH identity path is not allowed"]);
   assertEquals(targetErrors(target), []);
   assertEquals(sshCommandArgs({ ...target, identityFile: "/tmp/id_rsa" }).slice(-4), [
     "--",
-    "jimmykeech@192.0.2.10",
+    "example@192.0.2.10",
     "bash",
     "-s",
   ]);
-  assertStringIncludes(sshCommandArgs(target).join(" "), "BatchMode=yes");
+  const sshArgs = sshCommandArgs(target).join(" ");
+  assertStringIncludes(sshArgs, "BatchMode=yes");
+  assertStringIncludes(sshArgs, "StrictHostKeyChecking=yes");
+  assertEquals(sshArgs.includes("accept-new"), false);
 });
 
-Deno.test("compares versions numerically and keeps an unparsed range", () => {
+Deno.test("compares versions numerically and skips an unparsed range", () => {
   assertEquals(versionInRange("1.10", "< 1.9"), false);
   assertEquals(versionInRange("1.9", "< 1.10"), true);
   assertEquals(versionInRange("3.0.13", ">= 1.0.0, < 3.0.14"), true);
   assertEquals(versionInRange("3.0.14", ">= 1.0.0, < 3.0.14"), false);
-  assertEquals(versionInRange("1.2.3", "before 1.2"), true);
+  assertEquals(versionInRange("1.2.3", "before 1.2"), false);
+  assertEquals(versionInRange("1.2.3", ""), false);
+  assertEquals(compareVersions("1.2.3", "1.2.4") < 0, true);
+});
+
+Deno.test("treats a prerelease suffix as older than the release it is cut from", () => {
+  assertEquals(compareVersions("1.2.3-rc1", "1.2.3") < 0, true);
+  assertEquals(versionInRange("1.2.3-rc1", "< 1.2.3"), true);
+  assertEquals(compareVersions("1.2.3-rc1", "1.2.3-rc2") < 0, true);
+});
+
+Deno.test("does not version-match a Nix revision on the stripped upstream version", () => {
+  const vuln = {
+    id: "CVE-2024-4444",
+    summary: "glibc overflow",
+    affected: [{
+      package: { ecosystem: "Debian:12", name: "glibc" },
+      ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "2.41" }] }],
+    }],
+  };
+  const slots = [{ vulns: [vuln] }];
+  const skipped = findingsFromOsv([{
+    name: "glibc",
+    matchName: "glibc",
+    installedVersion: "2.40-66",
+    queriedVersion: "2.40",
+  }], slots);
+  assertEquals(skipped, []);
+  const matched = findingsFromOsv([{
+    name: "glibc",
+    matchName: "glibc",
+    installedVersion: "2.40",
+    queriedVersion: "2.40",
+  }], slots);
+  assertEquals(matched.map((item) => `${item.confidence}:${item.id}`), [
+    "version-match:CVE-2024-4444",
+  ]);
+  assertEquals(matched[0].installedVersion, "2.40");
+  assertEquals(matched[0].queriedVersion, "2.40");
 });
 
 Deno.test("keeps an OSV match only when the package name agrees", () => {
@@ -188,6 +232,127 @@ Deno.test("keeps an OSV match only when the package name agrees", () => {
   assertEquals(findings[0].aliases, ["GHSA-abcd-efgh-ijkl"]);
 });
 
+Deno.test("hydrates a querybatch stub before storing an OSV finding", async () => {
+  const queries: OsvQuery[] = [{
+    name: "openssl",
+    matchName: "openssl",
+    installedVersion: "3.0.13",
+    queriedVersion: "3.0.13",
+  }];
+  const stub = {
+    vulns: [{ id: "GHSA-example", modified: "2024-01-01T00:00:00Z" }],
+  };
+  assertEquals(findingsFromOsv(queries, [stub]), []);
+
+  const original = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = (input: string | URL | Request) => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof Request
+      ? input.url
+      : input.href;
+    urls.push(url);
+    if (url === "https://api.osv.dev/v1/querybatch") {
+      return Promise.resolve(
+        new Response(JSON.stringify({ results: [stub] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }
+    if (url === "https://api.osv.dev/v1/vulns/GHSA-example") {
+      return Promise.resolve(
+        new Response(JSON.stringify({
+          id: "GHSA-example",
+          summary: "hydrated openssl issue",
+          affected: [{ package: { ecosystem: "Debian:12", name: "openssl" } }],
+        }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }
+    return Promise.reject(new Error(`unexpected fetch ${url}`));
+  };
+  try {
+    const result = await queryOsv(queries, AbortSignal.timeout(5_000));
+    assertEquals(result.errors, []);
+    const findings = findingsFromOsv(queries, result.value);
+    assertEquals(findings.map((item) => item.id), ["GHSA-example"]);
+    assertEquals(findings[0].summary, "hydrated openssl issue");
+    assertEquals(findings[0].ecosystem, "Debian:12");
+    assertEquals(urls, [
+      "https://api.osv.dev/v1/querybatch",
+      "https://api.osv.dev/v1/vulns/GHSA-example",
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("matches the upstream pname before the version and reports the Nix attribute name", () => {
+  assertEquals(parseStorePath(store("r", "python3.12-requests-2.32.3")), {
+    name: "python3.12-requests",
+    pname: "requests",
+    installedVersion: "2.32.3",
+  });
+  assertEquals(parseStorePath(store("h", "hello-2.12")), {
+    name: "hello",
+    installedVersion: "2.12",
+  });
+  const packages = collectPackages([
+    store("r", "python3.12-requests-2.32.3"),
+    store("h", "hello-2.12"),
+  ]);
+  assertEquals(packages.map((pkg) => `${pkg.name}/${pkg.pname ?? pkg.name}`), [
+    "hello/hello",
+    "python3.12-requests/requests",
+  ]);
+  const github = findingsFromGithub(packages, [{
+    ghsa_id: "GHSA-wxyz-abcd-efgh",
+    summary: "requests redirect issue",
+    severity: "high",
+    html_url: "https://github.com/advisories/GHSA-wxyz-abcd-efgh",
+    vulnerabilities: [{
+      package: { ecosystem: "nixpkgs", name: "requests" },
+      vulnerable_version_range: "< 2.32.4",
+      patched_versions: "2.32.4",
+    }],
+  }], "nixpkgs");
+  assertEquals(github.map((item) => `${item.packageName}:${item.id}`), [
+    "python3.12-requests:GHSA-wxyz-abcd-efgh",
+  ]);
+  assertEquals(github[0].installedVersion, "2.32.3");
+  const osv = findingsFromOsv([{
+    name: "python3.12-requests",
+    pname: "requests",
+    matchName: "python3.12-requests",
+    installedVersion: "2.32.3",
+    queriedVersion: "2.32.3",
+  }, {
+    name: "hello",
+    matchName: "hello",
+    installedVersion: "2.12",
+    queriedVersion: "2.12",
+  }], [{
+    vulns: [{
+      id: "CVE-2024-5555",
+      summary: "requests leak",
+      affected: [{ package: { ecosystem: "PyPI", name: "requests" } }],
+    }],
+  }, {
+    vulns: [{
+      id: "CVE-2024-6666",
+      summary: "not hello",
+      affected: [{ package: { ecosystem: "PyPI", name: "requests" } }],
+    }],
+  }]);
+  assertEquals(osv.map((item) => `${item.packageName}:${item.id}`), [
+    "python3.12-requests:CVE-2024-5555",
+  ]);
+});
+
 Deno.test("matches NixOS advisories by package range and skips a fixed version", () => {
   const packages = collectPackages([
     store("b", "openssl-3.0.13"),
@@ -217,10 +382,27 @@ Deno.test("matches NixOS advisories by package range and skips a fixed version",
     },
     {
       ghsa_id: "GHSA-dddd-eeee-ffff",
-      summary: "The qemu builder is local",
-      description: "no package metadata",
+      summary: "openssl word match without package metadata",
+      description: "openssl is mentioned",
       severity: "high",
       vulnerabilities: [],
+    },
+    {
+      ghsa_id: "GHSA-gggg-hhhh-iiii",
+      summary: "openssl missing range",
+      severity: "high",
+      vulnerabilities: [{
+        package: { name: "openssl" },
+      }],
+    },
+    {
+      ghsa_id: "GHSA-jjjj-kkkk-llll",
+      summary: "openssl unparsed range",
+      severity: "high",
+      vulnerabilities: [{
+        package: { name: "openssl" },
+        vulnerable_version_range: "before 3.0.14",
+      }],
     },
   ], "nixpkgs");
   assertEquals(findings.map((item) => `${item.packageName}:${item.id}`), ["openssl:GHSA-w5j5-2jpq-3cv3"]);
@@ -346,6 +528,17 @@ Deno.test("does not write a scan when SSH fails or the host is not NixOS", async
     () => runScan({}, { ...context, globalArgs: { ...target, host: "bad host" } }, unavailable(""), new Date()),
     Error,
     "not a host name",
+  );
+  await assertRejects(
+    () =>
+      runScan(
+        {},
+        { ...context, globalArgs: { ...target, sshUser: "" } },
+        unavailable("should not connect"),
+        new Date(),
+      ),
+    Error,
+    "set sshUser",
   );
   assertEquals(writes, 0);
 });
