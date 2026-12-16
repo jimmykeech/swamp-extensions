@@ -56,7 +56,7 @@ const PassageSchema = z.object({
 const RecallSchema = z.object({
   query: z.string(),
   sessionId: z.string().nullable(),
-  purpose: z.string(),
+  purpose: z.string().nullable(),
   rendered: z.string(),
   digest: z.string(),
   candidates: z.number().int(),
@@ -167,14 +167,14 @@ const RecallArgs = z.object({
   sessionId: IdSchema.optional().describe(
     "OpenViking session id. When set, recall can expand the query from that conversation.",
   ),
-  purpose: PurposeSchema.default("chat").describe(
-    "chat samples personal memory categories. coding samples the coding preset.",
+  purpose: PurposeSchema.optional().describe(
+    "Omit so limit applies. chat or coding turns on OpenViking category quotas, which ignore limit.",
   ),
   maxTokens: z.number().int().min(100).max(8000).default(1600).describe(
     "Token budget for the assembled memory block",
   ),
   limit: z.number().int().min(1).max(50).default(10).describe(
-    "Candidate ceiling when purpose is not using category quotas",
+    "Candidate ceiling. Ignored when purpose is chat or coding.",
   ),
 });
 
@@ -670,10 +670,14 @@ async function reachable(ctx: CheckContext) {
 
 /** Assemble memories into one block a later step can inject. */
 async function recall(args: RecallArgsType, ctx: MethodContext) {
-  const purpose = args.purpose ?? "chat";
+  const purpose = args.purpose;
   const maxTokens = args.maxTokens ?? 1600;
   const limit = args.limit ?? 10;
-  log(ctx, "Recalling OpenViking memories", { purpose, maxTokens });
+  log(ctx, "Recalling OpenViking memories", {
+    purpose: purpose ?? null,
+    maxTokens,
+    limit,
+  });
   const result = asRecord(
     await requestResult(ctx.globalArgs, {
       method: "POST",
@@ -682,9 +686,9 @@ async function recall(args: RecallArgsType, ctx: MethodContext) {
         query: args.query,
         mode: "context",
         context_type: "memory",
-        purpose,
         max_tokens: maxTokens,
         limit,
+        ...(purpose ? { purpose } : {}),
         ...(args.sessionId ? { session_id: args.sessionId } : {}),
       },
     }, ctx.signal),
@@ -704,7 +708,7 @@ async function recall(args: RecallArgsType, ctx: MethodContext) {
       data(RecallSchema.parse({
         query: args.query,
         sessionId: args.sessionId ?? null,
-        purpose,
+        purpose: purpose ?? null,
         rendered: typeof result?.rendered === "string" ? result.rendered : "",
         digest: typeof result?.digest === "string" ? result.digest : "",
         candidates,
@@ -1110,11 +1114,16 @@ async function extraction(args: ExtractionArgsType, ctx: MethodContext) {
 /** OpenViking memory behavior. */
 export const behavior = {
   type: "@jamesakeech/viking-memory",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.2",
     description:
       "Correct search truncation and listed parent paths. Global arguments are unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "Recall honors limit unless purpose is set. Global arguments are unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: GlobalArgsSchema,

@@ -34,7 +34,7 @@ swamp behavior run memories read --input uri=preferences/coffee.md --json
 swamp behavior run memories forget --input path=preferences/coffee.md --json
 ```
 
-A later step can read the block with `data.latest("memories", "latest")` after recall. The `rendered` attribute is the text to inject. `truncated` is true when OpenViking dropped candidates to fit the budget.
+A later step can read the block with `data.latest("memories", "latest")` after recall. The `rendered` attribute is the text to inject. `truncated` is true when OpenViking dropped candidates to fit the budget. `limit` applies unless you pass `purpose=chat` or `purpose=coding`, which switches on OpenViking's category quotas.
 
 ## Extract from a conversation
 

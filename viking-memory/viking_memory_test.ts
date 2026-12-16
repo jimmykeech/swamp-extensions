@@ -89,7 +89,8 @@ Deno.test("recall asks for a memory context block and stores passages", async ()
     const body = seen.body as Record<string, unknown>;
     assertEquals(body.mode, "context");
     assertEquals(body.context_type, "memory");
-    assertEquals(body.purpose, "chat");
+    assertEquals(body.limit, 10);
+    assertEquals("purpose" in body, false);
     assertEquals("target_uri" in body, false);
     assertEquals(seen.authorization, "Bearer super-secret-key");
     assertEquals(seen.apiKey, "super-secret-key");
@@ -114,12 +115,25 @@ Deno.test("recall asks for a memory context block and stores passages", async ()
   assertEquals(written[0].specName, "recall");
   assertEquals(written[0].name, "latest");
   assertEquals(written[0].data.truncated, true);
+  assertEquals(written[0].data.purpose, null);
   assertEquals(written[0].data.dropped, 3);
   assertEquals(written[0].data.rendered, "<memory>Takes coffee black.</memory>");
   assertEquals(written[1].specName, "passage");
   assertEquals(written[1].data.category, "preferences");
   assertEquals(written[1].data.text, "Takes coffee black.");
   assertEquals(written[1].data.truncated, true);
+});
+
+Deno.test("recall sends purpose only when asked", async () => {
+  const { context, getWrittenResources } = createModelTestContext({ globalArgs: GLOBAL });
+  await withFetch((seen) => {
+    const body = seen.body as Record<string, unknown>;
+    assertEquals(body.purpose, "chat");
+    return ok({ entries: [], rendered: "", digest: "", stats: {} });
+  }, async () => {
+    await methods.recall.execute({ query: "coffee", purpose: "chat", limit: 4 }, context);
+  });
+  assertEquals(getWrittenResources()[0].data.purpose, "chat");
 });
 
 Deno.test("search without a session uses find and scoped memories", async () => {
