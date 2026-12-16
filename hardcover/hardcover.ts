@@ -343,7 +343,7 @@ async function fetchMe(ctx: ExecContext): Promise<RawMe> {
 /** Model definition for monitoring a user's Hardcover reading activity. */
 export const model = {
   type: "@jamesakeech/hardcover",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description: "authors are author-role contributions only",
@@ -352,6 +352,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "a full library sync removes books and reads that are no longer on the shelf",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
