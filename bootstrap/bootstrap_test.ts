@@ -259,15 +259,18 @@ Deno.test("first-run inspection guides discovery without accepting drafts or hid
       { text: null, status: "needs-details" },
       { text: "", status: "needs-details" },
       { text: " \n ", status: "needs-details" },
-      { text: "{}", status: "needs-details" },
+      { text: "{}", status: "invalid-configuration" },
       {
         text: '{"title":"Reading list","purpose":" "}',
-        status: "needs-details",
+        status: "invalid-configuration",
       },
-      { text: '{"purpose":"__BOOTSTRAP_DRAFT__"}', status: "needs-details" },
+      {
+        text: '{"purpose":"__BOOTSTRAP_DRAFT__"}',
+        status: "invalid-configuration",
+      },
       {
         text: '{"purpose":"Track books for my family."}',
-        status: "needs-configuration",
+        status: "invalid-configuration",
       },
       {
         text: '{"token":"example-secret-value",',
@@ -279,7 +282,7 @@ Deno.test("first-run inspection guides discovery without accepting drafts or hid
       {
         text:
           '{"purpose":"Track books","example-secret-key":"example-secret-value"}',
-        status: "needs-configuration",
+        status: "invalid-configuration",
       },
     ];
     for (const entry of cases) {
@@ -351,6 +354,21 @@ Deno.test("first-run inspection guides discovery without accepting drafts or hid
       /symlink/,
     );
     assert.equal(data.size, 0);
+  });
+});
+
+Deno.test("schema-invalid JSON without purpose stays invalid-configuration", async () => {
+  await withProject(async ({ root, context, data }) => {
+    const specPath = path.join(root, context.globalArgs.specPath);
+    const raw = { schemaVersion: 2, title: "Reading list" };
+    assert.equal(ProjectSchema.safeParse(raw).success, false);
+    assert.equal("purpose" in raw, false);
+    await Deno.writeTextFile(specPath, JSON.stringify(raw));
+    await model.methods.inspect.execute({}, context);
+    const inspection = data.get("inspection")!;
+    assert.equal(inspection.status, "invalid-configuration");
+    assert.equal(inspection.nextQuestion, null);
+    assert.ok(Array.isArray(inspection.issues) && inspection.issues.length > 0);
   });
 });
 

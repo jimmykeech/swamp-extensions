@@ -1,6 +1,7 @@
 manifestVersion: 1
 name: "@jamesakeech/bootstrap"
-version: "2026.09.06.6"
+version: "2026.12.16.3"
+license: MIT
 description: >-
   Bootstrap a project for any Swamp-integrated agent with a reviewed architecture control plane and the
   official Swamp software-factory engine. Captures content-addressed accepted
