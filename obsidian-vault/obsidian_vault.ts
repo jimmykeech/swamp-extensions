@@ -465,22 +465,74 @@ async function openVault(input: Target): Promise<OpenedVault> {
   return { rootReal: abs, name: baseName(abs), path: abs };
 }
 
+type NameIndex = {
+  exact: Map<string, string>;
+  folded: Map<string, string[]>;
+};
+
+async function nameIndex(
+  directory: string,
+  cache: Map<string, NameIndex>,
+): Promise<NameIndex> {
+  const found = cache.get(directory);
+  if (found) return found;
+  const exact = new Map<string, string>();
+  const folded = new Map<string, string[]>();
+  for await (const entry of Deno.readDir(directory)) {
+    exact.set(entry.name, entry.name);
+    const key = entry.name.toLowerCase();
+    const list = folded.get(key);
+    if (list) list.push(entry.name);
+    else folded.set(key, [entry.name]);
+  }
+  const index = { exact, folded };
+  cache.set(directory, index);
+  return index;
+}
+
+function lookupName(index: NameIndex, name: string): string | null {
+  const exact = index.exact.get(name);
+  if (exact) return exact;
+  const matches = index.folded.get(name.toLowerCase()) ?? [];
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    throw new Error(`More than one vault entry matches ${name}.`);
+  }
+  return null;
+}
+
 async function resolveInside(
   rootReal: string,
   relativePath: string,
   mustExist: boolean,
-): Promise<string> {
+  cache: Map<string, NameIndex> = new Map(),
+): Promise<{ abs: string; relativePath: string }> {
   const parts = relativePath.split("/");
+  const canonical: string[] = [];
   let current = rootReal;
   for (let index = 0; index < parts.length; index++) {
-    const next = path.join(current, parts[index]);
+    const matched = lookupName(await nameIndex(current, cache), parts[index]);
+    if (matched === null) {
+      if (mustExist) throw new Error(`Note not found: ${relativePath}`);
+      const rest = parts.slice(index);
+      return {
+        abs: path.join(current, ...rest),
+        relativePath: canonical.concat(rest).join("/"),
+      };
+    }
+    canonical.push(matched);
+    const next = path.join(current, matched);
     let info: Deno.FileInfo;
     try {
       info = await Deno.lstat(next);
     } catch (error) {
       if (error instanceof Deno.errors.NotFound) {
         if (mustExist) throw new Error(`Note not found: ${relativePath}`);
-        return path.join(current, ...parts.slice(index));
+        const rest = parts.slice(index + 1);
+        return {
+          abs: path.join(next, ...rest),
+          relativePath: canonical.concat(rest).join("/"),
+        };
       }
       throw error;
     }
@@ -509,7 +561,7 @@ async function resolveInside(
   if (!inside(rootReal, current)) {
     throw new Error("Note path resolves outside the vault.");
   }
-  return current;
+  return { abs: current, relativePath: canonical.join("/") };
 }
 
 async function readVaultText(abs: string): Promise<{
@@ -937,10 +989,14 @@ async function readPresent(abs: string): Promise<string | null> {
 }
 
 async function readNote(vault: OpenedVault, file: string): Promise<NoteFile> {
-  const relativePath = notePath(file);
-  const abs = await resolveInside(vault.rootReal, relativePath, true);
-  const read = await readVaultText(abs);
-  return describeNote(relativePath, read.text, read.bytes, read.modifiedAt);
+  const resolved = await resolveInside(vault.rootReal, notePath(file), true);
+  const read = await readVaultText(resolved.abs);
+  return describeNote(
+    resolved.relativePath,
+    read.text,
+    read.bytes,
+    read.modifiedAt,
+  );
 }
 
 async function listNotes(
@@ -950,7 +1006,7 @@ async function listNotes(
 ): Promise<{ notes: z.infer<typeof CatalogNoteSchema>[]; truncated: boolean }> {
   const relativeFolder = folderPath(folder);
   const start = relativeFolder
-    ? await resolveInside(vault.rootReal, relativeFolder, true)
+    ? (await resolveInside(vault.rootReal, relativeFolder, true)).abs
     : vault.rootReal;
   const startInfo = await Deno.stat(start);
   if (!startInfo.isDirectory) {
@@ -1046,9 +1102,11 @@ async function searchNotes(
   let skipped = 0;
   let truncated = listed.truncated;
   const folded = needle.toLocaleLowerCase();
+  const cache = new Map<string, NameIndex>();
   for (const note of listed.notes) {
     if (matches.length > capped) break;
-    const abs = await resolveInside(vault.rootReal, note.path, true);
+    const abs =
+      (await resolveInside(vault.rootReal, note.path, true, cache)).abs;
     let info: Deno.FileInfo;
     try {
       info = await Deno.stat(abs);
@@ -1095,8 +1153,9 @@ async function writeNote(
   if (new TextEncoder().encode(content).byteLength > MAX_BYTES) {
     throw new Error(`Note content is larger than ${MAX_BYTES} bytes.`);
   }
-  const relativePath = notePath(file);
-  const abs = await resolveInside(vault.rootReal, relativePath, false);
+  const resolved = await resolveInside(vault.rootReal, notePath(file), false);
+  const relativePath = resolved.relativePath;
+  const abs = resolved.abs;
   const existing = await readPresent(abs);
   if (existing === null) {
     await writeAtomic(abs, content);
@@ -1133,8 +1192,9 @@ async function appendNote(
   separator: string,
 ): Promise<{ note: NoteFile; result: Mutation }> {
   if (!addition) throw new Error("Append content is required.");
-  const relativePath = notePath(file);
-  const abs = await resolveInside(vault.rootReal, relativePath, false);
+  const resolved = await resolveInside(vault.rootReal, notePath(file), false);
+  const relativePath = resolved.relativePath;
+  const abs = resolved.abs;
   const existing = await readPresent(abs);
   if (existing === null) {
     return await writeNote(vault, relativePath, addition, false);
@@ -1157,8 +1217,9 @@ async function setNoteProperties(
   file: string,
   properties: Record<string, PropertyValue>,
 ): Promise<{ note: NoteFile; result: Mutation }> {
-  const relativePath = notePath(file);
-  const abs = await resolveInside(vault.rootReal, relativePath, false);
+  const resolved = await resolveInside(vault.rootReal, notePath(file), false);
+  const relativePath = resolved.relativePath;
+  const abs = resolved.abs;
   const present = await readPresent(abs);
   const found = present !== null;
   const existing = present ?? "";
@@ -1331,10 +1392,13 @@ async function dailyNote(
   const when = parseDay(options.date, clock);
   const settings = await dailySettings(vault, options);
   const name = formatDaily(when, settings.format);
-  const relativePath = notePath(
-    settings.folder ? `${settings.folder}/${name}` : name,
+  const resolved = await resolveInside(
+    vault.rootReal,
+    notePath(settings.folder ? `${settings.folder}/${name}` : name),
+    false,
   );
-  const abs = await resolveInside(vault.rootReal, relativePath, false);
+  const relativePath = resolved.relativePath;
+  const abs = resolved.abs;
   try {
     const read = await readVaultText(abs);
     if (options.content === undefined || options.content === read.text) {
@@ -1361,7 +1425,9 @@ async function dailyNote(
   let content = options.content;
   if (content === undefined && settings.template) {
     const templatePath = notePath(settings.template);
-    const templateAbs = await resolveInside(vault.rootReal, templatePath, true);
+    const templateAbs =
+      (await resolveInside(vault.rootReal, templatePath, true))
+        .abs;
     content = fillTemplate(
       (await readVaultText(templateAbs)).text,
       name,
@@ -1439,7 +1505,7 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.5",
+  version: "2026.12.16.6",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -1462,6 +1528,11 @@ export const behavior = {
       toVersion: "2026.12.16.5",
       description:
         "Write daily content when the note already exists. No schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.6",
+      description: "Use the on-disk spelling of a note path. No schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -150,6 +150,23 @@ Deno.test("write creates a note, leaves identical text in place, and refuses a d
   });
 });
 
+Deno.test("read uses the on-disk spelling of a note", async () => {
+  await withVault({ "note.md": "body\n" }, async (root) => {
+    let folds = true;
+    try {
+      await Deno.stat(path.join(root, "Note.md"));
+    } catch {
+      folds = false;
+    }
+    if (!folds) return;
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const lower = await vaultFiles.read(vault, "note.md");
+    const upper = await vaultFiles.read(vault, "Note");
+    assertEquals(upper.path, "note.md");
+    assertEquals(lower.path, upper.path);
+  });
+});
+
 Deno.test("paths that leave the vault or enter a hidden folder are refused", async () => {
   await withVault({ "note.md": "ok\n" }, async (root) => {
     const vault = await vaultFiles.open({ vaultPath: root });
