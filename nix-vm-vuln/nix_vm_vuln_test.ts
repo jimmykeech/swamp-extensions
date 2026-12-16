@@ -290,6 +290,68 @@ Deno.test("hydrates a querybatch stub before storing an OSV finding", async () =
   }
 });
 
+Deno.test("matches the upstream pname before the version and reports the Nix attribute name", () => {
+  assertEquals(parseStorePath(store("r", "python3.12-requests-2.32.3")), {
+    name: "python3.12-requests",
+    pname: "requests",
+    installedVersion: "2.32.3",
+  });
+  assertEquals(parseStorePath(store("h", "hello-2.12")), {
+    name: "hello",
+    installedVersion: "2.12",
+  });
+  const packages = collectPackages([
+    store("r", "python3.12-requests-2.32.3"),
+    store("h", "hello-2.12"),
+  ]);
+  assertEquals(packages.map((pkg) => `${pkg.name}/${pkg.pname ?? pkg.name}`), [
+    "hello/hello",
+    "python3.12-requests/requests",
+  ]);
+  const github = findingsFromGithub(packages, [{
+    ghsa_id: "GHSA-wxyz-abcd-efgh",
+    summary: "requests redirect issue",
+    severity: "high",
+    html_url: "https://github.com/advisories/GHSA-wxyz-abcd-efgh",
+    vulnerabilities: [{
+      package: { ecosystem: "nixpkgs", name: "requests" },
+      vulnerable_version_range: "< 2.32.4",
+      patched_versions: "2.32.4",
+    }],
+  }], "nixpkgs");
+  assertEquals(github.map((item) => `${item.packageName}:${item.id}`), [
+    "python3.12-requests:GHSA-wxyz-abcd-efgh",
+  ]);
+  assertEquals(github[0].installedVersion, "2.32.3");
+  const osv = findingsFromOsv([{
+    name: "python3.12-requests",
+    pname: "requests",
+    matchName: "python3.12-requests",
+    installedVersion: "2.32.3",
+    queriedVersion: "2.32.3",
+  }, {
+    name: "hello",
+    matchName: "hello",
+    installedVersion: "2.12",
+    queriedVersion: "2.12",
+  }], [{
+    vulns: [{
+      id: "CVE-2024-5555",
+      summary: "requests leak",
+      affected: [{ package: { ecosystem: "PyPI", name: "requests" } }],
+    }],
+  }, {
+    vulns: [{
+      id: "CVE-2024-6666",
+      summary: "not hello",
+      affected: [{ package: { ecosystem: "PyPI", name: "requests" } }],
+    }],
+  }]);
+  assertEquals(osv.map((item) => `${item.packageName}:${item.id}`), [
+    "python3.12-requests:CVE-2024-5555",
+  ]);
+});
+
 Deno.test("matches NixOS advisories by package range and skips a fixed version", () => {
   const packages = collectPackages([
     store("b", "openssl-3.0.13"),

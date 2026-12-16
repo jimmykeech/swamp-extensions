@@ -118,6 +118,8 @@ export interface SshTarget {
 
 export interface PackageRef {
   name: string;
+  /** Upstream pname immediately before the version, when it differs from `name`. */
+  pname?: string;
   installedVersion: string;
   queriedVersion: string;
 }
@@ -298,7 +300,7 @@ export function versionInRange(version: string, range: string): boolean {
 
 export function parseStorePath(
   path: string,
-): { name: string; installedVersion: string } | null {
+): { name: string; pname?: string; installedVersion: string } | null {
   const match = path.match(/^\/nix\/store\/[a-z0-9]{32}-(.+)$/);
   if (!match) return null;
   const raw = stripOutput(match[1]);
@@ -315,13 +317,17 @@ export function parseStorePath(
     }
   }
   if (versionStart < 0) return null;
-  const name = bits.slice(0, versionStart).join("-");
+  const nameBits = bits.slice(0, versionStart);
+  const name = nameBits.join("-");
+  const pname = nameBits[nameBits.length - 1];
   const installedVersion = bits.slice(versionStart).join("-");
   if (
     !packageNameAccepted(name) ||
     !/^\d[A-Za-z0-9.+_-]{0,79}$/.test(installedVersion)
   ) return null;
-  return { name, installedVersion };
+  return pname && pname !== name && packageNameAccepted(pname)
+    ? { name, pname, installedVersion }
+    : { name, installedVersion };
 }
 
 export function collectPackages(paths: string[]): PackageRef[] {
@@ -336,6 +342,7 @@ export function collectPackages(paths: string[]): PackageRef[] {
     seen.add(key);
     packages.push({
       name: parsed.name,
+      ...(parsed.pname ? { pname: parsed.pname } : {}),
       installedVersion: parsed.installedVersion,
       queriedVersion,
     });
@@ -464,7 +471,9 @@ export function findingsFromGithub(
     if (vulnerabilities.length === 0) {
       const text = `${summary} ${clean(advisory.description, 2000)}`;
       for (const pkg of packages) {
-        if (!proseMatch(text, pkg.name, source)) continue;
+        if (!packageNames(pkg).some((name) => proseMatch(text, name, source))) {
+          continue;
+        }
         findings.push(finding({
           id,
           aliases,
@@ -947,10 +956,9 @@ function matchingAffected(
   vuln: Record<string, unknown>,
   query: OsvQuery,
 ): Record<string, unknown> | null {
-  const names = new Set([
-    query.matchName.toLowerCase(),
-    query.name.toLowerCase(),
-  ]);
+  const names = new Set(
+    [query.matchName, ...packageNames(query)].map((name) => name.toLowerCase()),
+  );
   for (const entry of array(vuln.affected)) {
     const body = record(entry);
     const name = clean(record(body?.package)?.name, 80).toLowerCase();
@@ -961,12 +969,19 @@ function matchingAffected(
 
 function vulnerabilityMatches(entry: unknown, pkg: PackageRef): boolean {
   const body = record(entry);
-  const name = clean(record(body?.package)?.name, 80);
-  if (!body || name.toLowerCase() !== pkg.name.toLowerCase()) return false;
+  const name = clean(record(body?.package)?.name, 80).toLowerCase();
+  const names = new Set(packageNames(pkg).map((item) => item.toLowerCase()));
+  if (!body || !names.has(name)) return false;
   return versionInRange(
     pkg.queriedVersion,
     clean(body.vulnerable_version_range, 200),
   );
+}
+
+function packageNames(pkg: PackageRef): string[] {
+  return pkg.pname && pkg.pname !== pkg.name
+    ? [pkg.name, pkg.pname]
+    : [pkg.name];
 }
 
 function proseMatch(
