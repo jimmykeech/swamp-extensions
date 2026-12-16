@@ -668,9 +668,21 @@ function parseBlock(lines: string[]): ParsedBlock {
   for (const line of rest) {
     const item = line.match(/^\s+-\s?(.*)$/);
     if (!item) return { kind: "nested" };
-    items.push(parseScalar(item[1].trim()));
+    const raw = item[1].trim();
+    if (sequenceItemIsNested(raw)) return { kind: "nested" };
+    items.push(parseScalar(raw));
   }
   return { kind: "value", value: items };
+}
+
+function sequenceItemIsNested(raw: string): boolean {
+  if (
+    raw.startsWith('"') || raw.startsWith("'") || raw.startsWith("[") ||
+    raw.startsWith("{")
+  ) {
+    return false;
+  }
+  return /:(?:\s|$)/.test(raw);
 }
 
 function yamlString(value: string): string {
@@ -986,7 +998,7 @@ async function listNotes(
 
   await walk(start, relativeFolder ?? "");
   notes.sort((a, b) => a.path.localeCompare(b.path));
-  const capped = Math.min(Math.max(limit, 1), MAX_LIST_LIMIT);
+  const capped = Math.min(Math.max(limit, 1), MAX_WALK);
   if (notes.length > capped) truncated = true;
   return { notes: notes.slice(0, capped), truncated };
 }
@@ -1008,7 +1020,7 @@ async function searchNotes(
   if (needle.includes("\n") || needle.includes("\r")) {
     throw new Error("Search query must be a single line.");
   }
-  const listed = await listNotes(vault, folder, MAX_LIST_LIMIT);
+  const listed = await listNotes(vault, folder, MAX_WALK);
   const capped = Math.min(Math.max(limit, 1), MAX_SEARCH_LIMIT);
   const matches: z.infer<typeof SearchMatchSchema>[] = [];
   let skipped = 0;
@@ -1060,7 +1072,7 @@ async function writeNote(
   content: string,
   overwrite: boolean,
 ): Promise<{ note: NoteFile; result: Mutation }> {
-  if (content.length > MAX_BYTES) {
+  if (new TextEncoder().encode(content).byteLength > MAX_BYTES) {
     throw new Error(`Note content is larger than ${MAX_BYTES} bytes.`);
   }
   const relativePath = notePath(file);
@@ -1399,12 +1411,20 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   globalArguments: GlobalArgsSchema,
+  upgrades: [
+    {
+      toVersion: "2026.12.16.2",
+      description: "Version bump, no schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   checks: {
     vault: {
       description:
         "The configured vault directory or registered vault name can be opened",
+      labels: ["live"],
       execute: async (globalArgs: Partial<GlobalArgs> = {}) => {
         if (!globalArgs.vaultPath && !globalArgs.vaultName) {
           return { pass: true };

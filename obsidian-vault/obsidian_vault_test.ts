@@ -292,6 +292,47 @@ Deno.test("setProperties updates a value, keeps the body, and removes a null key
   });
 });
 
+Deno.test("a list of mappings stays nested", async () => {
+  const note = "---\npeople:\n  - name: Ada\n---\nBody\n";
+  await withVault({ "note.md": note }, async (root) => {
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const read = await vaultFiles.read(vault, "note.md");
+    assertEquals(read.nested, ["people"]);
+    const updated = await vaultFiles.setProperties(vault, "note.md", {
+      title: "People",
+    });
+    assertStringIncludes(updated.note.content, "name: Ada");
+    await assertRejects(
+      () => vaultFiles.setProperties(vault, "note.md", { people: "Ada" }),
+      Error,
+      "nested",
+    );
+  });
+});
+
+Deno.test("search finds a note past the first list page", async () => {
+  const root = await Deno.makeTempDir({ prefix: "obsidian-search-" });
+  try {
+    const page = 5001;
+    for (let index = 0; index < page; index++) {
+      const name = `n${String(index).padStart(5, "0")}.md`;
+      const text = index === page - 1 ? "unique-needle\n" : "x\n";
+      await Deno.writeTextFile(path.join(root, name), text);
+    }
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const found = await vaultFiles.search(
+      vault,
+      "unique-needle",
+      undefined,
+      10,
+    );
+    assertEquals(found.matches.map((match) => match.path), ["n05000.md"]);
+    assertEquals(found.truncated, false);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
 Deno.test("setProperties refuses to flatten a nested property", async () => {
   const note = "---\nauthor:\n  name: Ada\n---\nBody\n";
   await withVault({ "note.md": note }, async (root) => {
