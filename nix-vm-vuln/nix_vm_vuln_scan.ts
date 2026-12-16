@@ -21,7 +21,7 @@ export const model = {
   // Literals so the registry catalog lists this behavior. Keep them equal to
   // nixVmVulnScanType and nixVmVulnReportName in nix_vm_vuln.ts.
   type: "@jamesakeech/nix-vm-vuln-scan",
-  version: "2026.12.16.6",
+  version: "2026.12.16.7",
   globalArguments: GlobalArgs,
   upgrades: [{
     toVersion: "2026.12.16.1",
@@ -51,6 +51,11 @@ export const model = {
     toVersion: "2026.12.16.6",
     description:
       "GitHub advisories without a parsed version range are not reported.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.7",
+    description:
+      "The README states the absolute identity-file path rule.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   resources: {
