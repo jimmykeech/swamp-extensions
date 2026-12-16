@@ -927,6 +927,7 @@ function findingFromOsv(
   if (!osvIdAccepted(id)) return null;
   const affected = matchingAffected(vuln, query);
   if (!affected) return null;
+  if (query.installedVersion !== query.queriedVersion) return null;
   const ecosystem = clean(record(affected.package)?.ecosystem, 64);
   return finding({
     id,

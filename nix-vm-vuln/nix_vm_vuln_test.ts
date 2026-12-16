@@ -142,6 +142,36 @@ Deno.test("compares versions numerically and keeps an unparsed range", () => {
   assertEquals(versionInRange("1.2.3", "before 1.2"), true);
 });
 
+Deno.test("does not version-match a Nix revision on the stripped upstream version", () => {
+  const vuln = {
+    id: "CVE-2024-4444",
+    summary: "glibc overflow",
+    affected: [{
+      package: { ecosystem: "Debian:12", name: "glibc" },
+      ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "2.41" }] }],
+    }],
+  };
+  const slots = [{ vulns: [vuln] }];
+  const skipped = findingsFromOsv([{
+    name: "glibc",
+    matchName: "glibc",
+    installedVersion: "2.40-66",
+    queriedVersion: "2.40",
+  }], slots);
+  assertEquals(skipped, []);
+  const matched = findingsFromOsv([{
+    name: "glibc",
+    matchName: "glibc",
+    installedVersion: "2.40",
+    queriedVersion: "2.40",
+  }], slots);
+  assertEquals(matched.map((item) => `${item.confidence}:${item.id}`), [
+    "version-match:CVE-2024-4444",
+  ]);
+  assertEquals(matched[0].installedVersion, "2.40");
+  assertEquals(matched[0].queriedVersion, "2.40");
+});
+
 Deno.test("keeps an OSV match only when the package name agrees", () => {
   const queries: OsvQuery[] = [
     {
