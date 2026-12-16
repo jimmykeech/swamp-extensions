@@ -230,31 +230,63 @@ export function toCertificate(
  */
 export function proxyHostBody(
   args: z.infer<typeof ApplyProxyHostArgsSchema>,
+  current?: Raw | null,
 ): Raw {
-  return {
+  const creating = current == null;
+  const body: Raw = {
     domain_names: args.domainNames,
     forward_scheme: args.forwardScheme,
     forward_host: args.forwardHost,
     forward_port: args.forwardPort,
-    certificate_id: args.certificateId,
     ssl_forced: args.sslForced,
     hsts_enabled: args.hstsEnabled,
     hsts_subdomains: args.hstsSubdomains,
-    http2_support: args.http2Support,
     block_exploits: args.blockExploits,
     caching_enabled: args.cachingEnabled,
     allow_websocket_upgrade: args.allowWebsocketUpgrade,
     access_list_id: args.accessListId,
-    advanced_config: args.advancedConfig,
-    locations: args.locations.map((l) => ({
+    meta: { letsencrypt_agree: false, dns_challenge: false },
+  };
+
+  if (args.certificateId !== undefined) {
+    body.certificate_id = args.certificateId;
+  } else if (creating) {
+    body.certificate_id = 0;
+  } else if ("certificate_id" in current) {
+    body.certificate_id = current.certificate_id;
+  }
+
+  if (args.http2Support !== undefined) {
+    body.http2_support = args.http2Support;
+  } else if (creating) {
+    body.http2_support = false;
+  } else if ("http2_support" in current) {
+    body.http2_support = current.http2_support;
+  }
+
+  if (args.advancedConfig !== undefined) {
+    body.advanced_config = args.advancedConfig;
+  } else if (creating) {
+    body.advanced_config = "";
+  } else if ("advanced_config" in current) {
+    body.advanced_config = current.advanced_config;
+  }
+
+  if (args.locations !== undefined) {
+    body.locations = args.locations.map((l) => ({
       path: l.path,
       forward_scheme: l.forwardScheme,
       forward_host: l.forwardHost,
       forward_port: l.forwardPort,
       advanced_config: l.advancedConfig,
-    })),
-    meta: { letsencrypt_agree: false, dns_challenge: false },
-  };
+    }));
+  } else if (creating) {
+    body.locations = [];
+  } else if ("locations" in current) {
+    body.locations = current.locations;
+  }
+
+  return body;
 }
 
 /** Body for POST/PUT of a redirection host. */

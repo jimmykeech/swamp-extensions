@@ -350,17 +350,36 @@ export const ApplyProxyHostArgsSchema = z.object({
   ),
   forwardPort: z.number().int().min(1).max(65535),
   ...sslArgs,
+  // These four must stay optional: Zod `.default()` would make an omitted
+  // field indistinguishable from an explicit reset, and a re-apply that only
+  // names the domain would wipe locations, HTTP/2, advanced config, and the
+  // certificate. `undefined` means "leave unchanged" on update; create still
+  // fills NPM's defaults in `proxyHostBody`.
+  certificateId: z.number().int().optional().describe(
+    "NPM certificate id, or 0 for plain HTTP. Omitted on update keeps the " +
+      "existing certificate; omitted on create means none. Find ids in the " +
+      "certificate resources written by `sync`, or create one with " +
+      "`requestCertificate`",
+  ),
+  http2Support: z.boolean().optional().describe(
+    "Omitted on update leaves the existing HTTP/2 setting; omitted on " +
+      "create leaves HTTP/2 off",
+  ),
   blockExploits: z.boolean().default(true),
   cachingEnabled: z.boolean().default(false),
   allowWebsocketUpgrade: z.boolean().default(true),
   accessListId: z.number().int().default(0).describe(
     "NPM access list id, or 0 for unrestricted",
   ),
-  advancedConfig: z.string().default("").describe(
-    "Raw nginx directives injected into the server block",
+  advancedConfig: z.string().optional().describe(
+    "Raw nginx directives injected into the server block. Omitted on " +
+      "update leaves the existing Advanced tab contents; omitted on create " +
+      "sends an empty string",
   ),
-  locations: z.array(LocationSchema).default([]).describe(
-    "Custom location blocks. Replaces the existing set on update",
+  locations: z.array(LocationSchema).optional().describe(
+    "Custom location blocks. When set, replaces the existing set. Omitted " +
+      "on update leaves existing locations in place; omitted on create " +
+      "sends none",
   ),
   enabled: z.boolean().default(true).describe(
     "Applied after the create/update, since NPM has no enabled flag on the " +
