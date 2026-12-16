@@ -1,0 +1,818 @@
+import AppKit
+import EventKit
+import Foundation
+
+/// JSON command line for EventKit. One JSON object on stdin, argv, or
+/// `--request`, and one JSON object on stdout and `--response` when set.
+/// Exit 0 only when `ok` is true.
+///
+/// Calendar permission is requested only for commands that read or change
+/// events. `status` reports the current authorization and does not prompt.
+
+let accessHint =
+  "Open System Settings → Privacy & Security → Calendars and turn on full access for Swamp Apple Calendar. If that name is not listed, enable the app that launched this helper (Terminal, Cursor, or swamp), then run the command again."
+
+struct HelperError: Error {
+  let code: String
+  let message: String
+}
+
+/// Set before any `emit`, including argument errors, so a launched app can
+/// answer on a file. `open` does not return the app's stdout.
+var responsePath: String?
+
+func argumentValue(_ flag: String) -> String? {
+  let args = CommandLine.arguments
+  guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return nil }
+  return args[index + 1]
+}
+
+func emit(_ object: [String: Any]) -> Never {
+  let ok = (object["ok"] as? Bool) == true
+  let data: Data
+  do {
+    data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+  } catch {
+    let fallback = Data("{\"ok\":false,\"code\":\"internal\",\"message\":\"failed to encode JSON\"}\n".utf8)
+    if let responsePath {
+      try? fallback.write(to: URL(fileURLWithPath: responsePath))
+    }
+    fputs(String(decoding: fallback, as: UTF8.self), stderr)
+    exit(1)
+  }
+  if let responsePath {
+    try? data.write(to: URL(fileURLWithPath: responsePath))
+  }
+  do {
+    try FileHandle.standardOutput.write(contentsOf: data)
+    try FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
+  } catch {
+    if responsePath == nil {
+      fputs("{\"ok\":false,\"code\":\"internal\",\"message\":\"failed to write JSON\"}\n", stderr)
+      exit(1)
+    }
+  }
+  exit(ok ? 0 : 1)
+}
+
+func fail(_ code: String, _ message: String) -> Never {
+  emit(["ok": false, "code": code, "message": message])
+}
+
+func readRequest() -> [String: Any] {
+  responsePath = argumentValue("--response")
+  let data: Data
+  if let path = argumentValue("--request") {
+    do {
+      data = try Data(contentsOf: URL(fileURLWithPath: path))
+    } catch {
+      fail("invalid_argument", "Could not read the request file.")
+    }
+  } else if CommandLine.arguments.count >= 2 && !CommandLine.arguments[1].hasPrefix("-") {
+    data = Data(CommandLine.arguments[1].utf8)
+  } else {
+    data = FileHandle.standardInput.readDataToEndOfFile()
+  }
+  guard !data.isEmpty else {
+    fail("invalid_argument", "Expected a JSON request on stdin or as the first argument.")
+  }
+  do {
+    let obj = try JSONSerialization.jsonObject(with: data)
+    guard let dict = obj as? [String: Any] else {
+      fail("invalid_argument", "Request JSON must be an object.")
+    }
+    return dict
+  } catch {
+    fail("invalid_argument", "Request is not valid JSON.")
+  }
+}
+
+func authorizationName(_ status: EKAuthorizationStatus) -> String {
+  switch status {
+  case .notDetermined: return "not_determined"
+  case .restricted: return "restricted"
+  case .denied: return "denied"
+  case .fullAccess: return "full_access"
+  case .writeOnly: return "write_only"
+  @unknown default: return "unknown"
+  }
+}
+
+func statusPayload() -> [String: Any] {
+  let status = EKEventStore.authorizationStatus(for: .event)
+  return [
+    "ok": true,
+    "authorization": authorizationName(status),
+    "fullAccess": status == .fullAccess,
+  ]
+}
+
+func requireString(_ dict: [String: Any], _ key: String) throws -> String {
+  guard let value = dict[key] else {
+    throw HelperError(code: "invalid_argument", message: "\(key) is required.")
+  }
+  if value is NSNull {
+    throw HelperError(code: "invalid_argument", message: "\(key) is required.")
+  }
+  guard let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    throw HelperError(code: "invalid_argument", message: "\(key) must be a non-empty string.")
+  }
+  return text
+}
+
+func optionalString(_ dict: [String: Any], _ key: String) throws -> String? {
+  guard let value = dict[key], !(value is NSNull) else { return nil }
+  guard let text = value as? String else {
+    throw HelperError(code: "invalid_argument", message: "\(key) must be a string.")
+  }
+  return text
+}
+
+enum TextUpdate {
+  case absent
+  case clear
+  case set(String)
+}
+
+func textUpdate(_ dict: [String: Any], _ key: String) throws -> TextUpdate {
+  guard let value = dict[key] else { return .absent }
+  if value is NSNull { return .clear }
+  guard let text = value as? String else {
+    throw HelperError(code: "invalid_argument", message: "\(key) must be a string or null.")
+  }
+  return .set(text)
+}
+
+func optionalBool(_ dict: [String: Any], _ key: String) throws -> Bool? {
+  guard let value = dict[key], !(value is NSNull) else { return nil }
+  if let flag = value as? Bool { return flag }
+  if let number = value as? NSNumber { return number.boolValue }
+  throw HelperError(code: "invalid_argument", message: "\(key) must be a boolean.")
+}
+
+func optionalInt(_ dict: [String: Any], _ key: String, default fallback: Int) throws -> Int {
+  guard let value = dict[key], !(value is NSNull) else { return fallback }
+  if let number = value as? NSNumber { return number.intValue }
+  throw HelperError(code: "invalid_argument", message: "\(key) must be an integer.")
+}
+
+func timeZone(from dict: [String: Any]) throws -> TimeZone {
+  let name = try optionalString(dict, "timeZone") ?? TimeZone.current.identifier
+  guard let zone = TimeZone(identifier: name) else {
+    throw HelperError(code: "invalid_argument", message: "Unknown time zone \"\(name)\".")
+  }
+  return zone
+}
+
+let dateOnlyPattern = try! NSRegularExpression(pattern: "^\\d{4}-\\d{2}-\\d{2}$")
+
+func isDateOnly(_ value: String) -> Bool {
+  let range = NSRange(value.startIndex..<value.endIndex, in: value)
+  return dateOnlyPattern.firstMatch(in: value, range: range) != nil
+}
+
+func parseInstant(_ value: String) throws -> Date {
+  let withFraction = ISO8601DateFormatter()
+  withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+  if let date = withFraction.date(from: value) { return date }
+  let plain = ISO8601DateFormatter()
+  plain.formatOptions = [.withInternetDateTime]
+  if let date = plain.date(from: value) { return date }
+  throw HelperError(
+    code: "invalid_argument",
+    message: "\"\(value)\" is not an ISO-8601 date-time.",
+  )
+}
+
+func parseDay(_ value: String, _ zone: TimeZone) throws -> Date {
+  guard isDateOnly(value) else {
+    throw HelperError(code: "invalid_argument", message: "\"\(value)\" is not a YYYY-MM-DD date.")
+  }
+  let parts = value.split(separator: "-").map { Int($0)! }
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = zone
+  var components = DateComponents()
+  components.year = parts[0]
+  components.month = parts[1]
+  components.day = parts[2]
+  components.hour = 0
+  components.minute = 0
+  components.second = 0
+  guard let date = calendar.date(from: components) else {
+    throw HelperError(code: "invalid_argument", message: "\"\(value)\" is not a real calendar date.")
+  }
+  return date
+}
+
+func formatInstant(_ date: Date, _ zone: TimeZone) -> String {
+  let formatter = ISO8601DateFormatter()
+  formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+  formatter.timeZone = zone
+  return formatter.string(from: date)
+}
+
+func formatDay(_ date: Date, _ zone: TimeZone) -> String {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = zone
+  let parts = calendar.dateComponents([.year, .month, .day], from: date)
+  return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+}
+
+func hexColor(_ color: NSColor?) -> Any {
+  guard let rgb = color?.usingColorSpace(.sRGB) else { return NSNull() }
+  let red = min(255, max(0, Int(round(rgb.redComponent * 255))))
+  let green = min(255, max(0, Int(round(rgb.greenComponent * 255))))
+  let blue = min(255, max(0, Int(round(rgb.blueComponent * 255))))
+  return String(format: "#%02X%02X%02X", red, green, blue)
+}
+
+func calendarTypeName(_ type: EKCalendarType) -> String {
+  switch type {
+  case .local: return "local"
+  case .calDAV: return "caldav"
+  case .exchange: return "exchange"
+  case .subscription: return "subscription"
+  case .birthday: return "birthday"
+  @unknown default: return "unknown"
+  }
+}
+
+func sourceTypeName(_ type: EKSourceType) -> String {
+  switch type {
+  case .local: return "local"
+  case .exchange: return "exchange"
+  case .calDAV: return "caldav"
+  case .mobileMe: return "mobileme"
+  case .subscribed: return "subscribed"
+  case .birthdays: return "birthdays"
+  @unknown default: return "unknown"
+  }
+}
+
+func availabilityName(_ value: EKEventAvailability) -> String {
+  switch value {
+  case .notSupported: return "unsupported"
+  case .busy: return "busy"
+  case .free: return "free"
+  case .tentative: return "tentative"
+  case .unavailable: return "unavailable"
+  @unknown default: return "unknown"
+  }
+}
+
+func applyAvailability(_ name: String, to event: EKEvent) throws {
+  switch name {
+  case "busy": event.availability = .busy
+  case "free": event.availability = .free
+  case "tentative": event.availability = .tentative
+  case "unavailable": event.availability = .unavailable
+  default:
+    throw HelperError(
+      code: "invalid_argument",
+      message: "availability must be busy, free, tentative, or unavailable.",
+    )
+  }
+}
+
+func statusName(_ value: EKEventStatus) -> String {
+  switch value {
+  case .none: return "none"
+  case .confirmed: return "confirmed"
+  case .tentative: return "tentative"
+  case .canceled: return "canceled"
+  @unknown default: return "unknown"
+  }
+}
+
+func participantStatusName(_ value: EKParticipantStatus) -> String {
+  switch value {
+  case .unknown: return "unknown"
+  case .pending: return "pending"
+  case .accepted: return "accepted"
+  case .declined: return "declined"
+  case .tentative: return "tentative"
+  case .delegated: return "delegated"
+  case .completed: return "completed"
+  case .inProcess: return "in_process"
+  @unknown default: return "unknown"
+  }
+}
+
+func participantRoleName(_ value: EKParticipantRole) -> String {
+  switch value {
+  case .unknown: return "unknown"
+  case .required: return "required"
+  case .optional: return "optional"
+  case .chair: return "chair"
+  case .nonParticipant: return "non_participant"
+  @unknown default: return "unknown"
+  }
+}
+
+func participantTypeName(_ value: EKParticipantType) -> String {
+  switch value {
+  case .unknown: return "unknown"
+  case .person: return "person"
+  case .room: return "room"
+  case .resource: return "resource"
+  case .group: return "group"
+  @unknown default: return "unknown"
+  }
+}
+
+func recurrenceLabel(_ event: EKEvent) -> Any {
+  guard event.hasRecurrenceRules, let rule = event.recurrenceRules?.first else { return NSNull() }
+  let unit: String
+  let singular: String
+  switch rule.frequency {
+  case .daily:
+    unit = "days"
+    singular = "daily"
+  case .weekly:
+    unit = "weeks"
+    singular = "weekly"
+  case .monthly:
+    unit = "months"
+    singular = "monthly"
+  case .yearly:
+    unit = "years"
+    singular = "yearly"
+  @unknown default:
+    return "custom"
+  }
+  if rule.interval > 1 { return "every-\(rule.interval)-\(unit)" }
+  return singular
+}
+
+func attendeeEmail(_ participant: EKParticipant) -> Any {
+  let url = participant.url
+  guard url.scheme?.lowercased() == "mailto" else { return NSNull() }
+  let raw = url.absoluteString
+    .replacingOccurrences(of: "mailto:", with: "", options: [.caseInsensitive, .anchored])
+    .removingPercentEncoding ?? ""
+  return raw.isEmpty ? NSNull() : raw
+}
+
+func eventJSON(_ event: EKEvent, _ zone: TimeZone) -> [String: Any] {
+  let notes = event.notes ?? ""
+  let notesLimit = 20_000
+  let notesTruncated = notes.count > notesLimit
+  let notesValue: Any = notes.isEmpty
+    ? NSNull()
+    : String(notes.prefix(notesLimit))
+  var attendees: [[String: Any]] = []
+  var attendeesTruncated = false
+  if event.hasAttendees, let people = event.attendees {
+    attendeesTruncated = people.count > 50
+    for person in people.prefix(50) {
+      attendees.append([
+        "name": person.name ?? NSNull(),
+        "email": attendeeEmail(person),
+        "status": participantStatusName(person.participantStatus),
+        "role": participantRoleName(person.participantRole),
+        "type": participantTypeName(person.participantType),
+        "currentUser": person.isCurrentUser,
+      ])
+    }
+  }
+  let allDay = event.isAllDay
+  let eventZone = event.timeZone ?? zone
+  let occurrence: Any = {
+    guard event.hasRecurrenceRules || event.isDetached else { return NSNull() }
+    return formatInstant(event.occurrenceDate, eventZone)
+  }()
+  return [
+    "id": event.calendarItemIdentifier,
+    "eventId": event.eventIdentifier ?? NSNull(),
+    "calendarId": event.calendar.calendarIdentifier,
+    "calendarTitle": event.calendar.title,
+    "title": event.title ?? "",
+    "start": formatInstant(event.startDate, allDay ? zone : eventZone),
+    "end": formatInstant(event.endDate, allDay ? zone : eventZone),
+    "startDate": allDay ? formatDay(event.startDate, zone) : NSNull(),
+    "endDate": allDay ? formatDay(event.endDate, zone) : NSNull(),
+    "allDay": allDay,
+    "timeZone": allDay ? NSNull() : (event.timeZone?.identifier ?? zone.identifier),
+    "location": (event.location?.isEmpty == false ? event.location! : nil) ?? NSNull(),
+    "notes": notesValue,
+    "notesTruncated": notesTruncated,
+    "url": event.url?.absoluteString ?? NSNull(),
+    "availability": availabilityName(event.availability),
+    "status": statusName(event.status),
+    "recurring": event.hasRecurrenceRules,
+    "recurrence": recurrenceLabel(event),
+    "occurrenceStart": occurrence,
+    "detached": event.isDetached,
+    "writable": event.calendar.allowsContentModifications,
+    "attendeesTruncated": attendeesTruncated,
+    "attendees": attendees,
+  ]
+}
+
+func calendarJSON(_ calendar: EKCalendar, defaultId: String?) -> [String: Any] {
+  return [
+    "id": calendar.calendarIdentifier,
+    "title": calendar.title,
+    "source": calendar.source.title,
+    "sourceType": sourceTypeName(calendar.source.sourceType),
+    "type": calendarTypeName(calendar.type),
+    "writable": calendar.allowsContentModifications,
+    "subscribed": calendar.isSubscribed,
+    "immutable": calendar.isImmutable,
+    "isDefault": calendar.calendarIdentifier == defaultId,
+    "color": hexColor(calendar.color),
+  ]
+}
+
+func resolveCalendar(_ store: EKEventStore, _ name: String?) throws -> EKCalendar {
+  let calendars = store.calendars(for: .event)
+  if let name, !name.isEmpty {
+    if let match = store.calendar(withIdentifier: name) { return match }
+    let matches = calendars.filter {
+      $0.title.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+    }
+    if matches.count == 1 { return matches[0] }
+    if matches.isEmpty {
+      throw HelperError(code: "not_found", message: "No calendar named \"\(name)\".")
+    }
+    let listed = matches.map { "\($0.title) (\($0.calendarIdentifier))" }.joined(separator: ", ")
+    throw HelperError(
+      code: "ambiguous_calendar",
+      message: "More than one calendar is named \"\(name)\": \(listed). Pass a calendar id.",
+    )
+  }
+  guard let fallback = store.defaultCalendarForNewEvents else {
+    throw HelperError(
+      code: "not_found",
+      message: "This Mac has no default calendar for new events. Pass calendar.",
+    )
+  }
+  return fallback
+}
+
+func requireWritable(_ calendar: EKCalendar) throws {
+  if calendar.allowsContentModifications { return }
+  throw HelperError(
+    code: "not_writable",
+    message: "Calendar \"\(calendar.title)\" does not allow changes.",
+  )
+}
+
+func findEvent(_ store: EKEventStore, _ id: String) -> EKEvent? {
+  if let event = store.event(withIdentifier: id) { return event }
+  return store.calendarItem(withIdentifier: id) as? EKEvent
+}
+
+func span(from dict: [String: Any]) throws -> EKSpan {
+  switch try optionalString(dict, "span") ?? "this" {
+  case "this": return .thisEvent
+  case "future": return .futureEvents
+  default:
+    throw HelperError(code: "invalid_argument", message: "span must be this or future.")
+  }
+}
+
+func applyURL(_ update: TextUpdate, to event: EKEvent) throws {
+  switch update {
+  case .absent:
+    return
+  case .clear:
+    event.url = nil
+  case .set(let raw):
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw HelperError(code: "invalid_argument", message: "url is empty. Pass null to clear it.")
+    }
+    guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
+      throw HelperError(code: "invalid_argument", message: "url must be an http or https URL.")
+    }
+    guard scheme == "http" || scheme == "https" else {
+      throw HelperError(code: "invalid_argument", message: "url must be an http or https URL.")
+    }
+    event.url = url
+  }
+}
+
+func applySchedule(_ dict: [String: Any], to event: EKEvent, _ zone: TimeZone, creating: Bool) throws {
+  let startRaw = try optionalString(dict, "start")
+  let endRaw = try optionalString(dict, "end")
+  let allDayFlag = try optionalBool(dict, "allDay")
+  let bothDates = startRaw != nil && endRaw != nil && isDateOnly(startRaw!) && isDateOnly(endRaw!)
+  let allDay = allDayFlag ?? (creating ? bothDates : event.isAllDay)
+  if allDayFlag == true && (startRaw == nil || endRaw == nil) && creating {
+    throw HelperError(code: "invalid_argument", message: "all-day events need start and end.")
+  }
+  if (startRaw == nil) != (endRaw == nil) && (allDayFlag == true) {
+    throw HelperError(
+      code: "invalid_argument",
+      message: "Changing allDay requires both start and end.",
+    )
+  }
+
+  if allDay && (startRaw != nil || creating) {
+    guard let startText = startRaw else {
+      throw HelperError(code: "invalid_argument", message: "start is required.")
+    }
+    guard let endText = endRaw else {
+      throw HelperError(code: "invalid_argument", message: "end is required.")
+    }
+    let start = isDateOnly(startText) ? try parseDay(startText, zone) : try parseInstant(startText)
+    let end = isDateOnly(endText) ? try parseDay(endText, zone) : try parseInstant(endText)
+    guard end > start else {
+      throw HelperError(code: "invalid_argument", message: "end must be after start.")
+    }
+    event.isAllDay = true
+    event.timeZone = nil
+    event.startDate = start
+    event.endDate = end
+    return
+  }
+
+  if let startRaw {
+    event.startDate = try parseInstant(startRaw)
+  } else if creating {
+    throw HelperError(code: "invalid_argument", message: "start is required.")
+  }
+  if let endRaw {
+    event.endDate = try parseInstant(endRaw)
+  } else if creating {
+    throw HelperError(code: "invalid_argument", message: "end is required.")
+  }
+  if allDayFlag == false { event.isAllDay = false }
+  if event.endDate <= event.startDate {
+    throw HelperError(code: "invalid_argument", message: "end must be after start.")
+  }
+  if !event.isAllDay {
+    event.timeZone = zone
+  }
+}
+
+func listCalendars(_ store: EKEventStore) -> [String: Any] {
+  let fallback = store.defaultCalendarForNewEvents?.calendarIdentifier
+  let calendars = store.calendars(for: .event).sorted {
+    let source = $0.source.title.compare($1.source.title, options: [.caseInsensitive])
+    if source != .orderedSame { return source == .orderedAscending }
+    return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+  }
+  return [
+    "ok": true,
+    "calendars": calendars.map { calendarJSON($0, defaultId: fallback) },
+  ]
+}
+
+func listEvents(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let zone = try timeZone(from: request)
+  let start = try parseInstant(try requireString(request, "start"))
+  let end = try parseInstant(try requireString(request, "end"))
+  guard end > start else {
+    throw HelperError(code: "invalid_argument", message: "end must be after start.")
+  }
+  let maxSpan: TimeInterval = 400 * 24 * 60 * 60
+  guard end.timeIntervalSince(start) <= maxSpan else {
+    throw HelperError(code: "invalid_argument", message: "The window is longer than 400 days.")
+  }
+  var calendars: [EKCalendar]? = nil
+  if let name = try optionalString(request, "calendar") {
+    calendars = [try resolveCalendar(store, name)]
+  }
+  let limit = min(1000, max(1, try optionalInt(request, "limit", default: 200)))
+  let includeCanceled = try optionalBool(request, "includeCanceled") ?? true
+  let query = (try optionalString(request, "query"))?.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+  let predicate = store.predicateForEvents(withStart: start, end: end, calendars: calendars)
+  var events = store.events(matching: predicate)
+  events.sort { $0.compareStartDate(with: $1) == .orderedAscending }
+  if !includeCanceled {
+    events = events.filter { $0.status != .canceled }
+  }
+  if let query, !query.isEmpty {
+    events = events.filter { event in
+      let haystack = [event.title, event.location, event.notes]
+        .compactMap { $0 }
+        .joined(separator: "\n")
+        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+      return haystack.contains(query)
+    }
+  }
+  let truncated = events.count > limit
+  let page = truncated ? Array(events.prefix(limit)) : events
+  return [
+    "ok": true,
+    "truncated": truncated,
+    "events": page.map { eventJSON($0, zone) },
+  ]
+}
+
+func getEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let zone = try timeZone(from: request)
+  let id = try requireString(request, "id")
+  guard let event = findEvent(store, id) else {
+    throw HelperError(code: "not_found", message: "No event with id \(id).")
+  }
+  return ["ok": true, "event": eventJSON(event, zone)]
+}
+
+func createEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let zone = try timeZone(from: request)
+  let title = try requireString(request, "title")
+  guard title.count <= 500 else {
+    throw HelperError(code: "invalid_argument", message: "title is longer than 500 characters.")
+  }
+  let calendar = try resolveCalendar(store, try optionalString(request, "calendar"))
+  try requireWritable(calendar)
+  let event = EKEvent(eventStore: store)
+  event.calendar = calendar
+  event.title = title
+  try applySchedule(request, to: event, zone, creating: true)
+  switch try textUpdate(request, "location") {
+  case .absent, .clear: break
+  case .set(let location):
+    guard location.count <= 10_000 else {
+      throw HelperError(code: "invalid_argument", message: "location is longer than 10000 characters.")
+    }
+    event.location = location
+  }
+  switch try textUpdate(request, "notes") {
+  case .absent, .clear: break
+  case .set(let notes):
+    guard notes.count <= 20_000 else {
+      throw HelperError(code: "invalid_argument", message: "notes are longer than 20000 characters.")
+    }
+    event.notes = notes
+  }
+  try applyURL(try textUpdate(request, "url"), to: event)
+  if let availability = try optionalString(request, "availability") {
+    try applyAvailability(availability, to: event)
+  }
+  try store.save(event, span: .thisEvent, commit: true)
+  let saved = findEvent(store, event.calendarItemIdentifier) ?? event
+  return ["ok": true, "event": eventJSON(saved, zone)]
+}
+
+func updateEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let zone = try timeZone(from: request)
+  let id = try requireString(request, "id")
+  guard let event = findEvent(store, id) else {
+    throw HelperError(code: "not_found", message: "No event with id \(id).")
+  }
+  try requireWritable(event.calendar)
+  let keys = ["title", "start", "end", "allDay", "calendar", "location", "notes", "url", "availability"]
+  if keys.allSatisfy({ request[$0] == nil }) {
+    throw HelperError(code: "invalid_argument", message: "Nothing to update. Pass at least one field.")
+  }
+  if let title = try optionalString(request, "title") {
+    guard title.count <= 500 else {
+      throw HelperError(code: "invalid_argument", message: "title is longer than 500 characters.")
+    }
+    event.title = title
+  }
+  if request["start"] != nil || request["end"] != nil || request["allDay"] != nil {
+    try applySchedule(request, to: event, zone, creating: false)
+  }
+  if let calendarName = try optionalString(request, "calendar") {
+    let calendar = try resolveCalendar(store, calendarName)
+    try requireWritable(calendar)
+    event.calendar = calendar
+  }
+  switch try textUpdate(request, "location") {
+  case .absent: break
+  case .clear: event.location = nil
+  case .set(let location):
+    guard location.count <= 10_000 else {
+      throw HelperError(code: "invalid_argument", message: "location is longer than 10000 characters.")
+    }
+    event.location = location
+  }
+  switch try textUpdate(request, "notes") {
+  case .absent: break
+  case .clear: event.notes = nil
+  case .set(let notes):
+    guard notes.count <= 20_000 else {
+      throw HelperError(code: "invalid_argument", message: "notes are longer than 20000 characters.")
+    }
+    event.notes = notes
+  }
+  try applyURL(try textUpdate(request, "url"), to: event)
+  if let availability = try optionalString(request, "availability") {
+    try applyAvailability(availability, to: event)
+  }
+  let chosen = try span(from: request)
+  try store.save(event, span: chosen, commit: true)
+  let saved = findEvent(store, event.calendarItemIdentifier) ?? event
+  return ["ok": true, "event": eventJSON(saved, zone)]
+}
+
+func deleteEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let zone = try timeZone(from: request)
+  let id = try requireString(request, "id")
+  guard let event = findEvent(store, id) else {
+    return ["ok": true, "deleted": false, "notFound": true, "event": NSNull()]
+  }
+  try requireWritable(event.calendar)
+  let snapshot = eventJSON(event, zone)
+  try store.remove(event, span: try span(from: request), commit: true)
+  return ["ok": true, "deleted": true, "notFound": false, "event": snapshot]
+}
+
+func perform(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let command = try requireString(request, "command")
+  switch command {
+  case "list_calendars": return listCalendars(store)
+  case "list_events": return try listEvents(store, request)
+  case "get_event": return try getEvent(store, request)
+  case "create_event": return try createEvent(store, request)
+  case "update_event": return try updateEvent(store, request)
+  case "delete_event": return try deleteEvent(store, request)
+  default:
+    throw HelperError(code: "invalid_argument", message: "Unknown command \"\(command)\".")
+  }
+}
+
+func authorize(_ store: EKEventStore, _ done: @escaping (Result<Void, HelperError>) -> Void) {
+  let status = EKEventStore.authorizationStatus(for: .event)
+  switch status {
+  case .fullAccess:
+    done(.success(()))
+  case .denied:
+    done(.failure(HelperError(
+      code: "access_denied",
+      message: "Calendar access is denied. \(accessHint)",
+    )))
+  case .restricted:
+    done(.failure(HelperError(
+      code: "access_restricted",
+      message: "Calendar access is restricted on this Mac. \(accessHint)",
+    )))
+  case .writeOnly:
+    done(.failure(HelperError(
+      code: "access_denied",
+      message: "Calendar access is write-only, so events cannot be read. \(accessHint)",
+    )))
+  case .notDetermined:
+    // The panel is presented by AppKit. Ask only after the app is active,
+    // otherwise macOS answers "not granted" without showing a dialog.
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    app.activate(ignoringOtherApps: true)
+    DispatchQueue.main.async {
+      store.requestFullAccessToEvents { granted, error in
+        DispatchQueue.main.async {
+          if granted {
+            done(.success(()))
+          } else if let error {
+            done(.failure(HelperError(
+              code: "access_denied",
+              message: "Calendar access was not granted (\(error.localizedDescription)). \(accessHint)",
+            )))
+          } else {
+            done(.failure(HelperError(
+              code: "access_denied",
+              message: "Calendar access was not granted. \(accessHint)",
+            )))
+          }
+        }
+      }
+    }
+  @unknown default:
+    done(.failure(HelperError(
+      code: "access_denied",
+      message: "Calendar access is \(authorizationName(status)). \(accessHint)",
+    )))
+  }
+}
+
+let request = readRequest()
+let command = request["command"] as? String ?? ""
+if command == "status" {
+  emit(statusPayload())
+}
+
+let store = EKEventStore()
+var finished = false
+authorize(store) { result in
+  if finished { return }
+  finished = true
+  switch result {
+  case .failure(let error):
+    fail(error.code, error.message)
+  case .success:
+    do {
+      emit(try perform(store, request))
+    } catch let error as HelperError {
+      fail(error.code, error.message)
+    } catch {
+      fail("eventkit", error.localizedDescription)
+    }
+  }
+}
+
+DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
+  if finished { return }
+  finished = true
+  fail(
+    "access_timeout",
+    "Timed out waiting for Calendar permission. \(accessHint)",
+  )
+}
+
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.run()

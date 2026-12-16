@@ -1,0 +1,29 @@
+manifestVersion: 1
+name: "@jamesakeech/apple-calendar"
+version: "2026.12.16.1"
+license: MIT
+description: "Read and update Apple Calendar events on this Mac through EventKit."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - helper/main.swift.txt
+  - helper/Info.plist.txt
+
+models:
+  - apple_calendar.ts
+
+platforms:
+  - darwin-aarch64
+  - darwin-x86_64
+
+labels:
+  - apple
+  - calendar
+  - macos
+  - eventkit
