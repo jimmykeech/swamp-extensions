@@ -247,6 +247,9 @@ const SnapshotCodeArgs = z.object({
   concurrency: z.number().int().positive().max(16).default(6).describe(
     "Parallel file fetches.",
   ),
+  max_entries: z.number().int().positive().max(20000).default(5000).describe(
+    "Stop paginating after this many tree entries. Entries beyond max_entries are not returned by the tree API, so they cannot be listed in skipped.",
+  ),
 });
 
 // ── Runtime context ───────────────────────────────────────────────────────────
@@ -535,7 +538,7 @@ export const extension = {
           args.owner,
           args.repo,
           args.ref,
-          20000,
+          args.max_entries,
         );
 
         const excludes = args.no_default_excludes

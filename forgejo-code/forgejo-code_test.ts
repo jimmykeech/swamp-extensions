@@ -744,6 +744,57 @@ Deno.test("snapshot_code: max_total_bytes stops the run and flags truncation", a
   );
 });
 
+Deno.test("snapshot_code: forwards max_entries and a truncated tree sets truncated", async () => {
+  assertEquals(
+    parseArgs("snapshot_code", { owner: "o", repo: "r" }).max_entries,
+    5000,
+  );
+
+  // Cap the tree walk below the file/byte budgets. Paths the tree API never
+  // returned cannot appear in skipped, and truncated must still be true.
+  const capped = createModelTestContext({ globalArgs: GLOBAL });
+  const blobs: Blob[] = [
+    { path: "a.tf", body: "a\n" },
+    { path: "b.tf", body: "b\n" },
+    { path: "c.tf", body: "c\n" },
+    { path: "d.tf", body: "d\n" },
+  ];
+  await withFetch(repoRouter(blobs), async () => {
+    await methods.snapshot_code.execute(
+      parseArgs("snapshot_code", {
+        owner: "o",
+        repo: "r",
+        max_entries: 2,
+      }),
+      capped.context,
+    );
+  });
+  const cappedData = dataOf(capped.getWrittenResources()[0]);
+  const seen = new Set([
+    ...cappedData.files.map((f: { path: string }) => f.path),
+    ...cappedData.skipped.map((s: { path: string }) => s.path),
+  ]);
+  assertEquals([...seen].sort(), ["a.tf", "b.tf"]);
+  assertEquals(cappedData.truncated, true);
+  assertEquals(cappedData.skippedCount, 0);
+
+  // Upstream truncated flag must set truncated even with room in every budget.
+  const flagged = createModelTestContext({ globalArgs: GLOBAL });
+  await withFetch(
+    repoRouter([{ path: "only.tf", body: "x\n" }], { truncated: true }),
+    async () => {
+      await methods.snapshot_code.execute(
+        parseArgs("snapshot_code", { owner: "o", repo: "r" }),
+        flagged.context,
+      );
+    },
+  );
+  const flaggedData = dataOf(flagged.getWrittenResources()[0]);
+  assertEquals(flaggedData.fileCount, 1);
+  assertEquals(flaggedData.skippedCount, 0);
+  assertEquals(flaggedData.truncated, true);
+});
+
 Deno.test("snapshot_code: max_total_bytes holds when concurrency is greater than 1", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,

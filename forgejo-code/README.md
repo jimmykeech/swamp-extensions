@@ -19,7 +19,7 @@ tag, or commit SHA and defaults to `HEAD`.
 | --------------- | ---------------------------------------------------- | --------------------------------------------- |
 | `list_tree`     | Recursive file inventory with paths, sizes, and SHAs | `max_entries` (default 5000)                  |
 | `get_file`      | One file's contents                                  | Required `path`; `max_bytes` (default 500000) |
-| `snapshot_code` | Matching text files in one `codebase` record         | Filters and limits below                      |
+| `snapshot_code` | Matching text files in one `codebase` record         | `max_entries` (default 5000); filters below   |
 
 Run these methods on an existing `@shrug/forgejo` model:
 
@@ -38,9 +38,14 @@ for VCS files, vendor directories, lockfiles, Terraform state, and binary
 formats. Set `no_default_excludes=true` to disable the built-in exclusions. `**`
 matches across directories; `*` and `?` do not.
 
-Snapshots read smaller files first. Defaults are 400 files (`max_files`), 131072
-bytes per file (`max_file_bytes`), and 4000000 bytes total (`max_total_bytes`).
-Check `skipped` for omitted files and `truncated` for incomplete snapshots.
+Snapshots walk at most `max_entries` tree entries (default 5000, max 20000),
+then read smaller matching files first. Defaults are 400 files (`max_files`),
+131072 bytes per file (`max_file_bytes`), and 4000000 bytes total
+(`max_total_bytes`). Check `skipped` for omitted files that the tree API
+returned, and `truncated` when the snapshot is incomplete. Entries beyond
+`max_entries` are not returned by the tree API, so they cannot be listed in
+`skipped`. `truncated` is true when the tree walk was capped even if the byte
+budget was not hit.
 
 ## Data
 
@@ -57,6 +62,8 @@ different strings, so they do not share an instance.
 ## Limitations
 
 - Snapshots capture one ref. To review changes, capture and compare both refs.
+- A snapshot does not always see the whole tree: `max_entries` caps the tree
+  listing, and paths past that cap never appear in `skipped`.
 - Binary detection checks for NUL bytes in the first 8 KiB.
 - HTTP 429 responses fail the run; there is no rate-limit retry.
 
