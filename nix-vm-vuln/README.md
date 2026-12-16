@@ -30,10 +30,11 @@ swamp extension install @jamesakeech/nix-vm-vuln
 ```
 
 The host that runs swamp needs an `ssh` client. The guest needs a booted NixOS
-system and `nix-store` on `PATH`. The default SSH user is `jimmykeech` and the
-default port is 22. Key authentication uses the SSH agent, or an identity file
-path passed as `identityFile`. The scan stores that path only as an argument
-on the behavior, not in the scan resource.
+system and `nix-store` on `PATH`. Set `sshUser`; there is no default user. The
+default port is 22. SSH uses `StrictHostKeyChecking=yes`, so the host key must
+already be in `known_hosts`. Key authentication uses the SSH agent, or an
+identity file path passed as `identityFile`. The scan stores that path only as
+an argument on the behavior, not in the scan resource.
 
 ## Usage
 

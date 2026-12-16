@@ -26,7 +26,7 @@ import {
 const closure = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-guest-26.05";
 const target: SshTarget = {
   host: "192.0.2.10",
-  sshUser: "jimmykeech",
+  sshUser: "example",
   port: 22,
   identityFile: "",
 };
@@ -123,15 +123,19 @@ Deno.test("rejects a host that is not NixOS and a target that is not a host name
   assertStringIncludes(message, "not a running NixOS system");
   assertEquals(targetErrors({ ...target, host: "evil;touch /tmp/x" }), ["SSH target is not a host name"]);
   assertEquals(targetErrors({ ...target, host: "" }), ["host is required"]);
+  assertEquals(targetErrors({ ...target, sshUser: "" }), ["set sshUser"]);
   assertEquals(targetErrors({ ...target, identityFile: "../id_rsa" }), ["SSH identity path is not allowed"]);
   assertEquals(targetErrors(target), []);
   assertEquals(sshCommandArgs({ ...target, identityFile: "/tmp/id_rsa" }).slice(-4), [
     "--",
-    "jimmykeech@192.0.2.10",
+    "example@192.0.2.10",
     "bash",
     "-s",
   ]);
-  assertStringIncludes(sshCommandArgs(target).join(" "), "BatchMode=yes");
+  const sshArgs = sshCommandArgs(target).join(" ");
+  assertStringIncludes(sshArgs, "BatchMode=yes");
+  assertStringIncludes(sshArgs, "StrictHostKeyChecking=yes");
+  assertEquals(sshArgs.includes("accept-new"), false);
 });
 
 Deno.test("compares versions numerically and keeps an unparsed range", () => {
@@ -436,6 +440,17 @@ Deno.test("does not write a scan when SSH fails or the host is not NixOS", async
     () => runScan({}, { ...context, globalArgs: { ...target, host: "bad host" } }, unavailable(""), new Date()),
     Error,
     "not a host name",
+  );
+  await assertRejects(
+    () =>
+      runScan(
+        {},
+        { ...context, globalArgs: { ...target, sshUser: "" } },
+        unavailable("should not connect"),
+        new Date(),
+      ),
+    Error,
+    "set sshUser",
   );
   assertEquals(writes, 0);
 });

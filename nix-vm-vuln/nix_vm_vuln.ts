@@ -174,7 +174,7 @@ export interface ScanContext {
 
 export const GlobalArgs = z.object({
   host: z.string().default(""),
-  sshUser: z.string().default("jimmykeech"),
+  sshUser: z.string().default(""),
   port: z.number().int().min(1).max(65535).default(22),
   identityFile: z.string().default(""),
 });
@@ -236,7 +236,8 @@ export function identityAllowed(path: string): boolean {
 export function targetErrors(target: SshTarget): string[] {
   const errors: string[] = [];
   if (!target.host) errors.push("host is required");
-  else if (!sshTargetAllowed(target.sshUser, target.host)) {
+  if (!target.sshUser) errors.push("set sshUser");
+  else if (target.host && !sshTargetAllowed(target.sshUser, target.host)) {
     errors.push("SSH target is not a host name");
   }
   if (!identityAllowed(target.identityFile)) {
@@ -258,7 +259,7 @@ export function sshCommandArgs(target: SshTarget): string[] {
     "-o",
     "ConnectTimeout=8",
     "-o",
-    "StrictHostKeyChecking=accept-new",
+    "StrictHostKeyChecking=yes",
     "-p",
     String(target.port),
   ];
