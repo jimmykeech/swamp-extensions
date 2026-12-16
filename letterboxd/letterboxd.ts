@@ -255,7 +255,7 @@ async function fetchFeedItems(ctx: ExecContext): Promise<RawItem[]> {
 /** Model definition for monitoring a user's Letterboxd film diary. */
 export const model = {
   type: "@jamesakeech/letterboxd",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -265,6 +265,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "an unparseable RSS pubDate is skipped instead of failing the rest of the diary pull",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: GlobalArgsSchema,
