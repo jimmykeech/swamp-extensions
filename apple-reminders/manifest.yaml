@@ -1,0 +1,28 @@
+manifestVersion: 1
+name: "@jamesakeech/apple-reminders"
+version: "2026.12.16.1"
+license: MIT
+description: "Read and change Apple Reminders on this Mac. Lists reminder lists and reminders, and creates, updates, completes, or deletes a reminder through EventKit."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+  - reminders.txt
+
+behaviors:
+  - apple_reminders.ts
+
+platforms:
+  - darwin-aarch64
+  - darwin-x86_64
+
+labels:
+  - apple
+  - reminders
+  - macos
+  - eventkit
