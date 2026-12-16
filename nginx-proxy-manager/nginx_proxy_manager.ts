@@ -344,7 +344,7 @@ async function listKind(
 /** Model definition for a single Nginx Proxy Manager instance. */
 export const model = {
   type: "@jamesakeech/nginx-proxy-manager",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -355,6 +355,11 @@ export const model = {
     description:
       "re-applying a proxy host does not reset omitted locations, HTTP/2, " +
       "advanced config, or certificate. Global arguments unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "the manifest declares license MIT. Global arguments unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: GlobalArgsSchema,
