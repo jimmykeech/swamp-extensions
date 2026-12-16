@@ -10,6 +10,12 @@
 const DENIED =
   "Reminders access was denied. Allow osascript under System Settings → Privacy & Security → Reminders, then run this again.";
 
+const AUTOMATION =
+  "osascript is not allowed to control Reminders. Allow it under System Settings → Privacy & Security → Automation, then run this again.";
+
+const WRITE_ONLY =
+  "Reminders access is write-only. Allow full access for osascript under System Settings → Privacy & Security → Reminders, then run this again.";
+
 function requestJson(argv) {
   const args = argv || [];
   for (let i = 0; i < args.length; i++) {
@@ -38,10 +44,14 @@ function run(argv) {
 }
 
 function errorMessage(e) {
-  if (!e) return "Reminders failed";
-  if (typeof e === "string") return e;
-  if (e.message) return String(e.message);
-  return String(e);
+  let message = "Reminders failed";
+  if (typeof e === "string") message = e;
+  else if (e && e.message) message = String(e.message);
+  else if (e) message = String(e);
+  if (/not authorized to send apple events to reminders/i.test(message)) {
+    return AUTOMATION;
+  }
+  return message;
 }
 
 function isNil(v) {
@@ -111,8 +121,22 @@ function priorityValue(name) {
   return 0;
 }
 
+function canonicalId(id) {
+  const trimmed = String(id == null ? "" : id)
+    .replace(/^x-apple-reminder:\/\//i, "")
+    .trim();
+  if (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      trimmed,
+    )
+  ) {
+    return trimmed.toUpperCase();
+  }
+  return trimmed;
+}
+
 function normalizeId(id) {
-  return String(id).replace(/^x-apple-reminder:\/\//, "");
+  return canonicalId(id);
 }
 
 function shown(value) {
@@ -127,10 +151,13 @@ function handle(req) {
   if (req.op === "lists") return listCalendars(store);
   if (req.op === "reminders") return listReminders(store, req);
   if (req.op === "sync") {
+    const listed = listReminders(store, req);
     return {
       ok: true,
       lists: listCalendars(store).lists,
-      reminders: listReminders(store, req).reminders,
+      reminders: listed.reminders,
+      omittedIds: listed.omittedIds,
+      listId: listed.listId,
     };
   }
   if (req.op === "get") {
@@ -140,17 +167,55 @@ function handle(req) {
   if (req.op === "update") return updateReminder(store, req);
   if (req.op === "complete") return completeReminder(store, req);
   if (req.op === "delete") return deleteReminder(store, req);
+  if (req.op === "batch") return batchOps(store, req);
   throw new Error("Unknown Reminders operation");
+}
+
+function runStoredOp(store, op) {
+  if (!op || typeof op.op !== "string") throw new Error("Missing op");
+  if (op.op === "create") return createReminder(store, op);
+  if (op.op === "update") return updateReminder(store, op);
+  if (op.op === "complete") return completeReminder(store, op);
+  if (op.op === "delete") return deleteReminder(store, op);
+  throw new Error("Unknown Reminders operation");
+}
+
+function batchOps(store, req) {
+  const ops = req.operations;
+  if (!Array.isArray(ops) || ops.length === 0) {
+    throw new Error("batch needs at least one operation");
+  }
+  if (ops.length > 100) throw new Error("batch accepts at most 100 operations");
+  const results = [];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i] && typeof ops[i].op === "string" ? ops[i].op : "create";
+    try {
+      const result = runStoredOp(store, ops[i]);
+      results.push({
+        index: i,
+        ok: true,
+        op: op,
+        reminder: result.reminder,
+        id: result.id,
+      });
+    } catch (e) {
+      results.push({ index: i, ok: false, op: op, error: errorMessage(e) });
+      break;
+    }
+  }
+  return { ok: true, results: results };
 }
 
 function ensureAccess(store) {
   const status = Number(
     $.EKEventStore.authorizationStatusForEntityType($.EKEntityTypeReminder),
   );
-  // 0 not determined, 1 restricted, 2 denied, 3 authorized.
+  // 0 not determined, 1 restricted, 2 denied, 3 full access, 4 write-only.
   // requestFullAccessToReminders's callback does not return once access is
   // already decided, so a determined status is the gate. Not-determined access
   // goes through Reminders.app, which raises the system prompt.
+  // Write-only cannot read, and an empty read would look like a deleted library.
+  if (status === 4) throw new Error(WRITE_ONLY);
   if (status === 1 || status === 2) throw new Error(DENIED);
   if (status === 0) {
     const app = Application("Reminders");
@@ -159,6 +224,7 @@ function ensureAccess(store) {
   const after = Number(
     $.EKEventStore.authorizationStatusForEntityType($.EKEntityTypeReminder),
   );
+  if (after === 4) throw new Error(WRITE_ONLY);
   if (after === 1 || after === 2) throw new Error(DENIED);
   if (after === 0) {
     const cals = store.calendarsForEntityType($.EKEntityTypeReminder);
@@ -254,26 +320,66 @@ function fetchReminders(store, cals) {
 }
 
 function listReminders(store, req) {
-  const cals = req.list
-    ? $.NSArray.arrayWithObject(resolveCalendar(store, req.list))
-    : calendars(store);
+  let listId = null;
+  let cals = calendars(store);
+  if (req.list) {
+    const cal = resolveCalendar(store, req.list);
+    listId = canonicalId(text(cal.calendarIdentifier) || "");
+    cals = $.NSArray.arrayWithObject(cal);
+  }
   const fetched = fetchReminders(store, cals);
   const includeCompleted = !!req.includeCompleted;
   const reminders = [];
+  const omittedIds = [];
   const n = Number(fetched.count);
   for (let i = 0; i < n; i++) {
     const reminder = fetched.objectAtIndex(i);
-    if (!includeCompleted && reminder.completed) continue;
+    if (!includeCompleted && reminder.completed) {
+      const id = text(reminder.calendarItemIdentifier);
+      if (id) omittedIds.push(canonicalId(id));
+      continue;
+    }
     reminders.push(serializeReminder(reminder));
   }
-  return { ok: true, reminders };
+  return { ok: true, reminders, omittedIds, listId };
+}
+
+function assertReminderItem(item) {
+  // calendarItemWithIdentifier returns an event when the id belongs to Calendar.
+  let reminder = false;
+  try {
+    reminder = !!item.isKindOfClass($.EKReminder);
+  } catch (_e) {
+    reminder = false;
+  }
+  if (!reminder) {
+    throw new Error("That identifier is a calendar item, not a reminder");
+  }
+  return item;
 }
 
 function findReminder(store, id) {
   if (!id) throw new Error("A reminder id is required");
   const item = store.calendarItemWithIdentifier(normalizeId(id));
   if (isNil(item)) throw new Error("No reminder with id " + normalizeId(id));
-  return item;
+  return assertReminderItem(item);
+}
+
+function gregorianCalendar() {
+  const cal = $.NSCalendar.calendarWithIdentifier("gregorian");
+  cal.timeZone = $.NSTimeZone.localTimeZone;
+  return cal;
+}
+
+function instantFromComponents(comps) {
+  // dateFromComponents uses the time zone on the components when one is set,
+  // and the calendar time zone otherwise. Reading the fields as local Date
+  // parts shifts a reminder that was created in another zone.
+  try {
+    return isoDate(gregorianCalendar().dateFromComponents(comps));
+  } catch (_e) {
+    return null;
+  }
 }
 
 function dueFrom(reminder) {
@@ -289,16 +395,73 @@ function dueFrom(reminder) {
   if (hour === null) {
     return { dueDate: year + "-" + pad(month) + "-" + pad(day), allDay: true };
   }
+  const iso = instantFromComponents(comps);
+  if (iso) return { dueDate: iso, allDay: false };
   const minute = component(comps, "minute") || 0;
   const second = component(comps, "second") || 0;
   const local = new Date(year, month - 1, day, hour, minute, second);
   return { dueDate: local.toISOString(), allDay: false };
 }
 
-function remindFrom(reminder) {
+function alarmsFrom(reminder) {
   const alarms = reminder.alarms;
-  if (isNil(alarms) || Number(alarms.count) === 0) return null;
-  return isoDate(alarms.objectAtIndex(0).absoluteDate);
+  if (isNil(alarms) || Number(alarms.count) === 0) return [];
+  const out = [];
+  const count = Number(alarms.count);
+  for (let i = 0; i < count; i++) {
+    const alarm = alarms.objectAtIndex(i);
+    const absolute = isoDate(alarm.absoluteDate);
+    if (absolute) {
+      out.push({ absolute: absolute, offsetSeconds: null });
+      continue;
+    }
+    let offset = null;
+    try {
+      const raw = alarm.relativeOffset;
+      if (!isNil(raw)) {
+        const value = Number(ObjC.unwrap(raw));
+        if (Number.isFinite(value)) offset = value;
+      }
+    } catch (_e) {
+      offset = null;
+    }
+    if (offset !== null) out.push({ absolute: null, offsetSeconds: offset });
+  }
+  return out;
+}
+
+function frequencyName(value) {
+  const n = Number(value);
+  if (n === 0) return "daily";
+  if (n === 1) return "weekly";
+  if (n === 2) return "monthly";
+  if (n === 3) return "yearly";
+  return null;
+}
+
+function recurrenceFrom(reminder) {
+  const rules = reminder.recurrenceRules;
+  if (isNil(rules) || Number(rules.count) === 0) return [];
+  const out = [];
+  const count = Number(rules.count);
+  for (let i = 0; i < count; i++) {
+    const rule = rules.objectAtIndex(i);
+    const frequency = frequencyName(rule.frequency);
+    if (!frequency) continue;
+    const interval = Number(rule.interval);
+    out.push({
+      frequency: frequency,
+      interval: Number.isFinite(interval) && interval > 0 ? interval : 1,
+    });
+  }
+  return out;
+}
+
+function firstAbsolute(alarms) {
+  for (let i = 0; i < alarms.length; i++) {
+    if (alarms[i].absolute) return alarms[i].absolute;
+  }
+  return null;
 }
 
 function urlOf(reminder) {
@@ -319,7 +482,7 @@ function serializeList(cal) {
     source = null;
   }
   return {
-    id: text(cal.calendarIdentifier) || "",
+    id: canonicalId(text(cal.calendarIdentifier) || ""),
     name: text(cal.title) || "",
     source,
     writable: !!cal.allowsContentModifications,
@@ -328,10 +491,11 @@ function serializeList(cal) {
 
 function serializeReminder(reminder) {
   const due = dueFrom(reminder);
+  const alarms = alarmsFrom(reminder);
   const cal = reminder.calendar;
   return {
-    id: text(reminder.calendarItemIdentifier) || "",
-    listId: isNil(cal) ? "" : (text(cal.calendarIdentifier) || ""),
+    id: canonicalId(text(reminder.calendarItemIdentifier) || ""),
+    listId: isNil(cal) ? "" : canonicalId(text(cal.calendarIdentifier) || ""),
     listName: isNil(cal) ? "" : (text(cal.title) || ""),
     name: text(reminder.title) || "",
     body: text(reminder.notes),
@@ -340,7 +504,9 @@ function serializeReminder(reminder) {
     dueDate: due.dueDate,
     allDay: due.allDay,
     priority: priorityName(reminder.priority),
-    remindAt: remindFrom(reminder),
+    alarms: alarms,
+    remindAt: firstAbsolute(alarms),
+    recurrence: recurrenceFrom(reminder),
     creationDate: isoDate(reminder.creationDate),
     modificationDate: isoDate(reminder.lastModifiedDate),
     url: urlOf(reminder),
@@ -354,6 +520,7 @@ function applyDue(reminder, due) {
   }
   if (!due) return;
   const comps = $.NSDateComponents.alloc.init;
+  comps.calendar = $.NSCalendar.calendarWithIdentifier("gregorian");
   if (due.allDay) {
     comps.year = due.year;
     comps.month = due.month;
@@ -371,14 +538,36 @@ function applyDue(reminder, due) {
   reminder.dueDateComponents = comps;
 }
 
+function alarmObject(spec) {
+  if (spec && spec.absolute) {
+    const date = $.NSDate.dateWithTimeIntervalSince1970(
+      new Date(spec.absolute).getTime() / 1000,
+    );
+    return $.EKAlarm.alarmWithAbsoluteDate(date);
+  }
+  if (spec && typeof spec.offsetSeconds === "number" && Number.isFinite(spec.offsetSeconds)) {
+    return $.EKAlarm.alarmWithRelativeOffset(spec.offsetSeconds);
+  }
+  throw new Error("An alarm needs an absolute time or an offset in seconds");
+}
+
+function applyAlarms(reminder, alarms) {
+  if (alarms === null || (Array.isArray(alarms) && alarms.length === 0)) {
+    reminder.alarms = $();
+    return;
+  }
+  const objs = [];
+  for (let i = 0; i < alarms.length; i++) objs.push(alarmObject(alarms[i]));
+  reminder.alarms = $.NSArray.arrayWithArray(objs);
+}
+
 function applyRemindAt(reminder, remindAt) {
   if (remindAt === null) {
     reminder.alarms = $();
     return;
   }
   if (!remindAt) return;
-  const date = $.NSDate.dateWithTimeIntervalSince1970(new Date(remindAt).getTime() / 1000);
-  reminder.alarms = $.NSArray.arrayWithObject($.EKAlarm.alarmWithAbsoluteDate(date));
+  applyAlarms(reminder, [{ absolute: remindAt, offsetSeconds: null }]);
 }
 
 function commit(store, reminder) {
@@ -414,7 +603,9 @@ function createReminder(store, req) {
   if (req.body) reminder.notes = String(req.body);
   if (req.priority) reminder.priority = priorityValue(req.priority);
   if (req.due) applyDue(reminder, req.due);
-  if (req.remindAt) applyRemindAt(reminder, req.remindAt);
+  if (req.remindAt && req.alarms) throw new Error("Pass remindAt or alarms, not both");
+  if (req.alarms) applyAlarms(reminder, req.alarms);
+  else if (req.remindAt) applyRemindAt(reminder, req.remindAt);
   commit(store, reminder);
   return { ok: true, reminder: serializeReminder(reminder) };
 }
@@ -422,6 +613,11 @@ function createReminder(store, req) {
 function updateReminder(store, req) {
   const reminder = findReminder(store, req.id);
   assertWritable(reminder.calendar);
+  if (req.list !== undefined) {
+    const cal = resolveCalendar(store, req.list);
+    assertWritable(cal);
+    reminder.calendar = cal;
+  }
   if (req.name !== undefined) {
     if (!String(req.name).trim()) throw new Error("name cannot be empty");
     reminder.title = String(req.name);
@@ -429,7 +625,11 @@ function updateReminder(store, req) {
   if (req.body !== undefined) reminder.notes = req.body ? String(req.body) : "";
   if (req.priority !== undefined) reminder.priority = priorityValue(req.priority);
   if (req.due !== undefined) applyDue(reminder, req.due);
-  if (req.remindAt !== undefined) applyRemindAt(reminder, req.remindAt);
+  if (req.remindAt !== undefined && req.alarms !== undefined) {
+    throw new Error("Pass remindAt or alarms, not both");
+  }
+  if (req.alarms !== undefined) applyAlarms(reminder, req.alarms);
+  else if (req.remindAt !== undefined) applyRemindAt(reminder, req.remindAt);
   commit(store, reminder);
   return { ok: true, reminder: serializeReminder(reminder) };
 }
@@ -447,6 +647,7 @@ function deleteReminder(store, req) {
   const id = normalizeId(req.id);
   const reminder = store.calendarItemWithIdentifier(id);
   if (isNil(reminder)) return { ok: true, id: id, notFound: true };
+  assertReminderItem(reminder);
   assertWritable(reminder.calendar);
   const err = Ref();
   const ok = store.removeReminderCommitError(reminder, true, err);
