@@ -1,5 +1,5 @@
 import { z } from "npm:zod@4";
-import { MongoClient } from "npm:mongodb@6.17.0";
+import { MongoClient } from "npm:mongodb@7.9.0";
 import {
   type BlobDocLike,
   type PathDocLike,
@@ -103,10 +103,14 @@ interface Ctx {
  * stops at the path or query, leaving only the host.
  */
 export function datastoreHost(uri: string): string {
-  return uri
-    .replace(/^[a-z+]+:\/\//i, "")
-    .replace(/^[^@/]*@/, "")
-    .split(/[/?]/)[0] || "unknown";
+  const withoutScheme = uri.replace(/^[a-z+]+:\/\//i, "");
+  const authorityEnd = withoutScheme.search(/[/?]/);
+  const authority = authorityEnd === -1
+    ? withoutScheme
+    : withoutScheme.slice(0, authorityEnd);
+  const lastAt = authority.lastIndexOf("@");
+  const host = lastAt === -1 ? authority : authority.slice(lastAt + 1);
+  return host || "unknown";
 }
 
 /**
@@ -119,6 +123,48 @@ export function namespaceFromCollection(
 ): string | null {
   const re = new RegExp(`^t_${tenantId}_r_(.+)_(?:paths|blobs|locks)$`);
   return collectionName.match(re)?.[1] ?? null;
+}
+
+/**
+ * True only for MongoDB error code 26 (NamespaceNotFound).
+ *
+ * A missing collection is empty. Every other failure — network, auth,
+ * CommandNotFound (59), and the rest — must surface so inventory cannot
+ * store zeros that look like a real empty namespace.
+ */
+export function isMissingNamespace(error: unknown): boolean {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code: unknown }).code === 26;
+}
+
+/**
+ * Decide whether the blob sweep should be skipped after the updatedAt probe.
+ *
+ * A thrown probe is a skip, not idle: treating it as "no writers" would
+ * reclaim blobs (including those without createdAt) while a writer may
+ * still be in flight. An empty successful probe still means no recent
+ * writer. A recent writer whose blobs lack createdAt is skipped because
+ * the grace window cannot protect in-flight pushes.
+ */
+export function blobSweepSkipReason(input: {
+  probeError: boolean;
+  lastUpdatedAt: Date | undefined;
+  nowMs: number;
+  activeIdleHours: number;
+  hasCreatedAtBlobs: boolean;
+}): string | null {
+  if (input.probeError) return "activity probe failed";
+  const idleHours = input.lastUpdatedAt
+    ? (input.nowMs - input.lastUpdatedAt.getTime()) / 3_600_000
+    : Infinity;
+  if (idleHours < input.activeIdleHours && !input.hasCreatedAtBlobs) {
+    return `namespace active (${
+      idleHours.toFixed(1)
+    }h idle) and no blob carries createdAt`;
+  }
+  return null;
 }
 
 async function withClient<T>(
@@ -171,8 +217,11 @@ async function collStats(
           0,
       count: s.count ?? 0,
     };
-  } catch {
-    return { storage: 0, reusable: 0, count: 0 };
+  } catch (error) {
+    if (isMissingNamespace(error)) {
+      return { storage: 0, reusable: 0, count: 0 };
+    }
+    throw error;
   }
 }
 
@@ -195,7 +244,68 @@ async function collStats(
  */
 export const model = {
   type: "@jamesakeech/mongodb-datastore/maintenance",
-  version: "2026.09.11.1",
+  version: "2026.12.13.12",
+  upgrades: [{
+    toVersion: "2026.12.13.1",
+    description:
+      "Sweep now skips blob reclamation when the activity probe fails; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.2",
+    description:
+      "blob inserts that exceed MongoDB's document limit now fail the push instead of being ignored; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.3",
+    description:
+      "A lost lock heartbeat stops renewal and clears local ownership; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.4",
+    description:
+      "resolveDatastorePath now surfaces mkdir failures instead of swallowing them; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.5",
+    description:
+      "URI logging now strips userinfo at the last @ so a password containing @ is not leaked; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.6",
+    description:
+      ".env loading accepts an optional export prefix; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.7",
+    description:
+      "The Mongo client cache key is a text \\u0000 escape so a bundler cannot drop the separator; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.8",
+    description:
+      "A failed updatedAt index create is retried on the next sync instead of being marked done; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.9",
+    description:
+      "MongoClient uses `authSource` from the URI and still defaults to admin when the URI omits it; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.10",
+    description:
+      "The health check falls back to isMaster when hello is not implemented; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.11",
+    description:
+      "Inventory no longer reports a failed count or stats query as an empty namespace; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.13.12",
+    description:
+      "Contributor docs now follow the current swamp rules and the stale nested datastore manifest was removed; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     inventory: {
@@ -249,13 +359,12 @@ export const model = {
             const pStats = await collStats(client, database, `${p}_paths`);
             const bStats = await collStats(client, database, `${p}_blobs`);
 
-            const livePaths = await paths.countDocuments({ deletedAt: null })
-              .catch(() => 0);
+            const livePaths = await paths.countDocuments({ deletedAt: null });
             const tombstones = await paths.countDocuments({
               deletedAt: { $ne: null },
-            }).catch(() => 0);
+            });
             const newest = await paths.find({}).sort({ updatedAt: -1 })
-              .limit(1).project({ updatedAt: 1 }).toArray().catch(() => []);
+              .limit(1).project({ updatedAt: 1 }).toArray();
             const last = (newest[0] as { updatedAt?: Date } | undefined)
               ?.updatedAt;
 
@@ -339,31 +448,57 @@ export const model = {
             // 2026.08.19.1 have no createdAt, so the grace window cannot
             // protect them; combined with an active writer, every
             // unreferenced blob looks eligible including one inserted a
-            // second ago.
+            // second ago. The activity probe must not fail open: a thrown
+            // query is a skip, not "no recent writer".
             let skipReason: string | null = null;
             if (args.skipBlobs) {
               skipReason = "skipBlobs requested";
             } else {
-              const newest = await paths.find({}).sort({ updatedAt: -1 })
-                .limit(1).project({ updatedAt: 1 }).toArray().catch(() => []);
-              const last = (newest[0] as { updatedAt?: Date } | undefined)
-                ?.updatedAt;
-              const idleHours = last
-                ? (Date.now() - last.getTime()) / 3_600_000
-                : Infinity;
-              if (idleHours < args.activeIdleHours) {
-                const stamped = await blobs.countDocuments({
-                  createdAt: { $exists: true },
-                }, { limit: 1 });
-                if (stamped === 0) {
-                  skipReason = `namespace active (${
-                    idleHours.toFixed(1)
-                  }h idle) and no blob carries createdAt`;
-                  context.logger.warning(
-                    "Skipping blob sweep for {namespace}: {reason}",
-                    { namespace: ns, reason: skipReason },
-                  );
+              let probeError = false;
+              let lastUpdatedAt: Date | undefined;
+              let probeErrorMessage: string | undefined;
+              try {
+                const newest = await paths.find({}).sort({ updatedAt: -1 })
+                  .limit(1).project({ updatedAt: 1 }).toArray();
+                lastUpdatedAt = (newest[0] as { updatedAt?: Date } | undefined)
+                  ?.updatedAt;
+              } catch (err) {
+                probeError = true;
+                probeErrorMessage = (err as Error).message;
+              }
+
+              const nowMs = Date.now();
+              let hasCreatedAtBlobs = true;
+              if (!probeError) {
+                const idleHours = lastUpdatedAt
+                  ? (nowMs - lastUpdatedAt.getTime()) / 3_600_000
+                  : Infinity;
+                if (idleHours < args.activeIdleHours) {
+                  const stamped = await blobs.countDocuments({
+                    createdAt: { $exists: true },
+                  }, { limit: 1 });
+                  hasCreatedAtBlobs = stamped > 0;
                 }
+              }
+
+              skipReason = blobSweepSkipReason({
+                probeError,
+                lastUpdatedAt,
+                nowMs,
+                activeIdleHours: args.activeIdleHours,
+                hasCreatedAtBlobs,
+              });
+              if (skipReason !== null) {
+                context.logger.warning(
+                  "Skipping blob sweep for {namespace}: {reason}",
+                  {
+                    namespace: ns,
+                    reason: skipReason,
+                    ...(probeErrorMessage !== undefined
+                      ? { error: probeErrorMessage }
+                      : {}),
+                  },
+                );
               }
             }
 

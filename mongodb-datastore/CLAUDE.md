@@ -13,7 +13,7 @@ many users and agents read/write concurrently.
 
 ## What to read first
 
-1. **The `swamp-extension-datastore` skill** — authoritative guide for this
+1. **The `swamp` skill** — authoritative guide for this
    project, with references for api / examples / testing / troubleshooting.
 2. **The interface we implement:** `src/domain/datastore/datastore_provider.ts`
    in the swamp source tree — `DatastoreProvider` with `createLock` ,
@@ -36,7 +36,7 @@ many users and agents read/write concurrently.
    other than `"filesystem"` are user-defined and loaded via
    `user_datastore_loader.ts` .
 
-All paths above are within the swamp source repo ( `github.com/systeminit/swamp`
+All paths above are within the swamp source repo ( `github.com/swamp-club/swamp`
 ); read them against the version of swamp whose `DatastoreProvider` interface
 you're targeting.
 
@@ -59,7 +59,9 @@ you're targeting.
   and `workflows/datastore-maintenance/workflow.yaml` chains them. A
   `DatastoreProvider` exposes nothing a workflow can call, so without this,
   maintenance could only ever be a script bolted on beside swamp — which is
-  exactly what SWAMP.md rules 9 and 10 say not to do.
+  exactly what the repository root CLAUDE.md rules 9 and 10 say not to do
+  (a workflow is a swamp workflow, and work goes through swamp rather than
+  a side script).
 
   `sweeps.ts` lives under `models/`, not `datastores/mongodb/`, because
   packaging ships only each declared entry point's transitive import graph. The
@@ -71,8 +73,9 @@ you're targeting.
 - **Secrets:** the mongo password comes from `$MONGO_PASSWORD` (env var name
   overridable via `passwordEnv` in `ConfigSchema`), loaded by `loadDotEnv()`
   from `<repoDir>/.env` at client-factory time.
-- **npm deps are bundled, not lockfile-tracked** (per SWAMP.md rule 7). Pin
-  every `npm:` import with an explicit version (e.g. `npm:mongodb@6.17.0` ).
+- **npm deps are bundled, not lockfile-tracked** (per repository root
+  CLAUDE.md rule 7). Pin every `npm:` import with an explicit version
+  (e.g. `npm:mongodb@7.9.0` ).
 
 ## Architecture decisions
 
@@ -152,4 +155,5 @@ Run before committing:
   lifecycle.
 
 Swamp-specific guidance for this repo (rules, skills, getting started) lives in
-[SWAMP.md](SWAMP.md).
+the repository root [CLAUDE.md](../CLAUDE.md). See also the short
+[SWAMP.md](SWAMP.md) pointer in this directory.

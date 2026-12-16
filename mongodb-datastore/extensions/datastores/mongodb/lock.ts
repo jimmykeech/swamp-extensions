@@ -1,4 +1,4 @@
-import type { Collection, MongoServerError } from "npm:mongodb@6.17.0";
+import type { Collection, MongoServerError } from "npm:mongodb@7.9.0";
 import type { ClientHandle } from "./client.ts";
 import { lockCollectionName, type MongoDatastoreConfig } from "./config.ts";
 
@@ -66,6 +66,24 @@ function isDuplicateKeyError(err: unknown): boolean {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+export type HeartbeatOutcome = "renewed" | "lost" | "retry";
+
+/**
+ * Map a heartbeat `updateOne` result (or a thrown error) to a local-lock
+ * action.
+ *
+ * A thrown error is retry: the interval keeps running so a transient
+ * failure can renew on the next tick. `matchedCount === 0` is lost: this
+ * nonce no longer owns the lock. `matchedCount > 0` is renewed.
+ */
+export function heartbeatOutcome(
+  result: { error: unknown } | { matchedCount: number },
+): HeartbeatOutcome {
+  if ("error" in result) return "retry";
+  if (result.matchedCount === 0) return "lost";
+  return "renewed";
 }
 
 function toLockInfo(doc: LockDoc): LockInfo {
@@ -153,18 +171,36 @@ export function createLock(
     }
   }
 
+  function stopHeartbeat(): void {
+    if (heartbeatTimer !== undefined) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+  }
+
   function startHeartbeat(coll: Collection<LockDoc>, nonce: string): void {
     const interval = Math.max(1_000, Math.floor(ttlMs / 3));
     heartbeatTimer = setInterval(() => {
       void (async () => {
+        let outcome: HeartbeatOutcome;
         try {
-          await coll.updateOne(
+          const result = await coll.updateOne(
             { _id: lockKey, nonce },
             { $set: { expiresAt: new Date(Date.now() + ttlMs) } },
           );
-        } catch {
-          // Heartbeat failures are logged by the caller via other means;
-          // swallow here so the interval keeps running.
+          outcome = heartbeatOutcome({ matchedCount: result.matchedCount });
+        } catch (err) {
+          outcome = heartbeatOutcome({ error: err });
+          const message = err instanceof Error ? err.message : String(err);
+          console.error(
+            `Lock heartbeat failed for "${lockKey}": ${message}`,
+          );
+        }
+        if (outcome === "lost") {
+          // This nonce no longer owns the lock. Stop claiming it locally.
+          // Do not throw: withLock cannot abort fn mid-flight.
+          stopHeartbeat();
+          myNonce = undefined;
         }
       })();
     }, interval);
@@ -205,10 +241,7 @@ export function createLock(
     },
 
     async release(): Promise<void> {
-      if (heartbeatTimer !== undefined) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = undefined;
-      }
+      stopHeartbeat();
       const nonce = myNonce;
       myNonce = undefined;
       if (!nonce) return;
