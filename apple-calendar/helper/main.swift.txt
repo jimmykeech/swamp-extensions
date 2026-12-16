@@ -27,6 +27,28 @@ func argumentValue(_ flag: String) -> String? {
   return args[index + 1]
 }
 
+func prepareProcessFiles() {
+  if let logPath = argumentValue("--log") {
+    _ = freopen(logPath, "a", stderr)
+  }
+  if let pidPath = argumentValue("--pid") {
+    let pid = String(ProcessInfo.processInfo.processIdentifier)
+    try? pid.write(to: URL(fileURLWithPath: pidPath), atomically: true, encoding: .utf8)
+  }
+}
+
+func writeResponse(_ data: Data) {
+  guard let responsePath else { return }
+  let destination = URL(fileURLWithPath: responsePath)
+  let partial = URL(fileURLWithPath: responsePath + ".partial")
+  do {
+    try data.write(to: partial)
+    _ = try FileManager.default.replaceItemAt(destination, withItemAt: partial)
+  } catch {
+    fputs("failed to write helper response: \(error.localizedDescription)\n", stderr)
+  }
+}
+
 func emit(_ object: [String: Any]) -> Never {
   let ok = (object["ok"] as? Bool) == true
   let data: Data
@@ -34,15 +56,11 @@ func emit(_ object: [String: Any]) -> Never {
     data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   } catch {
     let fallback = Data("{\"ok\":false,\"code\":\"internal\",\"message\":\"failed to encode JSON\"}\n".utf8)
-    if let responsePath {
-      try? fallback.write(to: URL(fileURLWithPath: responsePath))
-    }
+    writeResponse(fallback)
     fputs(String(decoding: fallback, as: UTF8.self), stderr)
     exit(1)
   }
-  if let responsePath {
-    try? data.write(to: URL(fileURLWithPath: responsePath))
-  }
+  writeResponse(data)
   do {
     try FileHandle.standardOutput.write(contentsOf: data)
     try FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
@@ -182,6 +200,19 @@ func parseInstant(_ value: String) throws -> Date {
     code: "invalid_argument",
     message: "\"\(value)\" is not an ISO-8601 date-time.",
   )
+}
+
+func gmtZone() -> TimeZone {
+  TimeZone(secondsFromGMT: 0)!
+}
+
+/// An all-day value is a floating calendar date. Date-only strings, and
+/// instants reduced to a calendar day in `zone`, are stored as midnight GMT.
+/// Formatting that midnight in a zone west of GMT would otherwise show the
+/// previous day.
+func allDayInstant(_ value: String, _ zone: TimeZone) throws -> Date {
+  let day = isDateOnly(value) ? value : formatDay(try parseInstant(value), zone)
+  return try parseDay(day, gmtZone())
 }
 
 func parseDay(_ value: String, _ zone: TimeZone) throws -> Date {
@@ -353,16 +384,21 @@ func attendeeEmail(_ participant: EKParticipant) -> Any {
   return raw.isEmpty ? NSNull() : raw
 }
 
-func eventJSON(_ event: EKEvent, _ zone: TimeZone) -> [String: Any] {
-  let notes = event.notes ?? ""
+func eventJSON(
+  _ event: EKEvent,
+  _ zone: TimeZone,
+  includeNotes: Bool = true,
+  includeAttendees: Bool = true
+) -> [String: Any] {
+  let notes = includeNotes ? (event.notes ?? "") : ""
   let notesLimit = 20_000
-  let notesTruncated = notes.count > notesLimit
-  let notesValue: Any = notes.isEmpty
+  let notesTruncated = includeNotes && notes.count > notesLimit
+  let notesValue: Any = !includeNotes || notes.isEmpty
     ? NSNull()
     : String(notes.prefix(notesLimit))
   var attendees: [[String: Any]] = []
   var attendeesTruncated = false
-  if event.hasAttendees, let people = event.attendees {
+  if includeAttendees, event.hasAttendees, let people = event.attendees {
     attendeesTruncated = people.count > 50
     for person in people.prefix(50) {
       attendees.append([
@@ -377,6 +413,7 @@ func eventJSON(_ event: EKEvent, _ zone: TimeZone) -> [String: Any] {
   }
   let allDay = event.isAllDay
   let eventZone = event.timeZone ?? zone
+  let clockZone = allDay ? gmtZone() : eventZone
   let occurrence: Any = {
     guard event.hasRecurrenceRules || event.isDetached else { return NSNull() }
     return formatInstant(event.occurrenceDate, eventZone)
@@ -387,10 +424,10 @@ func eventJSON(_ event: EKEvent, _ zone: TimeZone) -> [String: Any] {
     "calendarId": event.calendar.calendarIdentifier,
     "calendarTitle": event.calendar.title,
     "title": event.title ?? "",
-    "start": formatInstant(event.startDate, allDay ? zone : eventZone),
-    "end": formatInstant(event.endDate, allDay ? zone : eventZone),
-    "startDate": allDay ? formatDay(event.startDate, zone) : NSNull(),
-    "endDate": allDay ? formatDay(event.endDate, zone) : NSNull(),
+    "start": formatInstant(event.startDate, clockZone),
+    "end": formatInstant(event.endDate, clockZone),
+    "startDate": allDay ? formatDay(event.startDate, gmtZone()) : NSNull(),
+    "endDate": allDay ? formatDay(event.endDate, gmtZone()) : NSNull(),
     "allDay": allDay,
     "timeZone": allDay ? NSNull() : (event.timeZone?.identifier ?? zone.identifier),
     "location": (event.location?.isEmpty == false ? event.location! : nil) ?? NSNull(),
@@ -406,7 +443,73 @@ func eventJSON(_ event: EKEvent, _ zone: TimeZone) -> [String: Any] {
     "writable": event.calendar.allowsContentModifications,
     "attendeesTruncated": attendeesTruncated,
     "attendees": attendees,
+    "alarms": alarmsJSON(event),
   ]
+}
+
+func alarmsJSON(_ event: EKEvent) -> [[String: Any]] {
+  guard let alarms = event.alarms else { return [] }
+  return alarms.prefix(8).map { alarm in
+    if alarm.absoluteDate != nil {
+      return ["minutesBefore": NSNull()]
+    }
+    let minutes = Int((-alarm.relativeOffset / 60).rounded())
+    return ["minutesBefore": max(0, minutes)]
+  }
+}
+
+func applyRepeat(_ request: [String: Any], to event: EKEvent) throws {
+  switch try textUpdate(request, "repeat") {
+  case .absent:
+    return
+  case .clear:
+    event.recurrenceRules = nil
+  case .set(let name):
+    let frequency: EKRecurrenceFrequency
+    switch name {
+    case "daily": frequency = .daily
+    case "weekly": frequency = .weekly
+    case "monthly": frequency = .monthly
+    case "yearly": frequency = .yearly
+    default:
+      throw HelperError(
+        code: "invalid_argument",
+        message: "repeat must be daily, weekly, monthly, or yearly.",
+      )
+    }
+    let interval = try optionalInt(request, "repeatInterval", default: 1)
+    guard interval >= 1 && interval <= 999 else {
+      throw HelperError(code: "invalid_argument", message: "repeatInterval must be from 1 to 999.")
+    }
+    event.recurrenceRules = [
+      EKRecurrenceRule(recurrenceWith: frequency, interval: interval, end: nil)
+    ]
+  }
+}
+
+func applyAlarm(_ request: [String: Any], to event: EKEvent) throws {
+  guard let value = request["alarmMinutes"] else { return }
+  func clear() {
+    for alarm in event.alarms ?? [] {
+      event.removeAlarm(alarm)
+    }
+  }
+  if value is NSNull {
+    clear()
+    return
+  }
+  guard let number = value as? NSNumber else {
+    throw HelperError(code: "invalid_argument", message: "alarmMinutes must be an integer or null.")
+  }
+  let minutes = number.intValue
+  guard minutes >= 0 && minutes <= 40_320 else {
+    throw HelperError(
+      code: "invalid_argument",
+      message: "alarmMinutes must be from 0 to 40320.",
+    )
+  }
+  clear()
+  event.addAlarm(EKAlarm(relativeOffset: -TimeInterval(minutes * 60)))
 }
 
 func calendarJSON(_ calendar: EKCalendar, defaultId: String?) -> [String: Any] {
@@ -463,6 +566,73 @@ func findEvent(_ store: EKEventStore, _ id: String) -> EKEvent? {
   return store.calendarItem(withIdentifier: id) as? EKEvent
 }
 
+func sameSeries(_ event: EKEvent, _ id: String) -> Bool {
+  if event.calendarItemIdentifier == id { return true }
+  if let eventId = event.eventIdentifier, eventId == id { return true }
+  return false
+}
+
+/// Index of the occurrence within 2 seconds of `instant`, or nil.
+func selectOccurrenceIndex(_ occurrences: [Date], _ instant: Date) -> Int? {
+  guard let best = occurrences.indices.min(by: {
+    abs(occurrences[$0].timeIntervalSince(instant)) < abs(occurrences[$1].timeIntervalSince(instant))
+  }) else { return nil }
+  guard abs(occurrences[best].timeIntervalSince(instant)) < 2 else { return nil }
+  return best
+}
+
+func selfTestPayload() throws -> [String: Any] {
+  let losAngeles = TimeZone(identifier: "America/Los_Angeles")!
+  let stored = try allDayInstant("2026-12-20", losAngeles)
+  let day = formatDay(stored, gmtZone())
+  let start = formatInstant(stored, gmtZone())
+  let first = Date(timeIntervalSince1970: 1_700_000_000)
+  let second = first.addingTimeInterval(7 * 24 * 60 * 60)
+  let picked = selectOccurrenceIndex([first, second], second)
+  let nearMiss = selectOccurrenceIndex([first, second], first.addingTimeInterval(10))
+  let ok = day == "2026-12-20" && start.hasPrefix("2026-12-20T00:00:00") && picked == 1 &&
+    nearMiss == nil
+  return [
+    "ok": ok,
+    "day": day,
+    "start": start,
+    "secondOccurrence": picked ?? -1,
+    "nearMiss": nearMiss ?? -1,
+  ]
+}
+
+/// One instance of a series. EventKit's identifier lookup returns the first
+/// occurrence, so a listed instance is found by its start instant.
+func findOccurrence(_ store: EKEventStore, _ id: String, _ occurrenceStart: String) throws -> EKEvent? {
+  let instant = try parseInstant(occurrenceStart)
+  let window: TimeInterval = 36 * 60 * 60
+  let predicate = store.predicateForEvents(
+    withStart: instant.addingTimeInterval(-window),
+    end: instant.addingTimeInterval(window),
+    calendars: nil
+  )
+  let matches = store.events(matching: predicate).filter { sameSeries($0, id) }
+  guard let index = selectOccurrenceIndex(matches.map { $0.occurrenceDate }, instant) else {
+    return nil
+  }
+  return matches[index]
+}
+
+func resolveEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> EKEvent? {
+  let id = try requireString(request, "id")
+  if let occurrenceStart = try optionalString(request, "occurrenceStart") {
+    return try findOccurrence(store, id, occurrenceStart)
+  }
+  guard let found = findEvent(store, id) else { return nil }
+  if found.hasRecurrenceRules || found.isDetached {
+    throw HelperError(
+      code: "occurrence_required",
+      message: "This event repeats. Pass occurrenceStart from the listed event.",
+    )
+  }
+  return found
+}
+
 func span(from dict: [String: Any]) throws -> EKSpan {
   switch try optionalString(dict, "span") ?? "this" {
   case "this": return .thisEvent
@@ -499,10 +669,7 @@ func applySchedule(_ dict: [String: Any], to event: EKEvent, _ zone: TimeZone, c
   let allDayFlag = try optionalBool(dict, "allDay")
   let bothDates = startRaw != nil && endRaw != nil && isDateOnly(startRaw!) && isDateOnly(endRaw!)
   let allDay = allDayFlag ?? (creating ? bothDates : event.isAllDay)
-  if allDayFlag == true && (startRaw == nil || endRaw == nil) && creating {
-    throw HelperError(code: "invalid_argument", message: "all-day events need start and end.")
-  }
-  if (startRaw == nil) != (endRaw == nil) && (allDayFlag == true) {
+  if allDayFlag != nil && (startRaw == nil || endRaw == nil) {
     throw HelperError(
       code: "invalid_argument",
       message: "Changing allDay requires both start and end.",
@@ -516,8 +683,8 @@ func applySchedule(_ dict: [String: Any], to event: EKEvent, _ zone: TimeZone, c
     guard let endText = endRaw else {
       throw HelperError(code: "invalid_argument", message: "end is required.")
     }
-    let start = isDateOnly(startText) ? try parseDay(startText, zone) : try parseInstant(startText)
-    let end = isDateOnly(endText) ? try parseDay(endText, zone) : try parseInstant(endText)
+    let start = try allDayInstant(startText, zone)
+    let end = try allDayInstant(endText, zone)
     guard end > start else {
       throw HelperError(code: "invalid_argument", message: "end must be after start.")
     }
@@ -542,7 +709,9 @@ func applySchedule(_ dict: [String: Any], to event: EKEvent, _ zone: TimeZone, c
   if event.endDate <= event.startDate {
     throw HelperError(code: "invalid_argument", message: "end must be after start.")
   }
-  if !event.isAllDay {
+  // A time edit keeps the event's zone unless the caller passed timeZone.
+  let assignZone = (try optionalBool(dict, "setTimeZone")) == true
+  if !event.isAllDay && (creating || assignZone || event.timeZone == nil) {
     event.timeZone = zone
   }
 }
@@ -560,7 +729,15 @@ func listCalendars(_ store: EKEventStore) -> [String: Any] {
   ]
 }
 
-func listEvents(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+struct EventPage {
+  let zone: TimeZone
+  let page: [EKEvent]
+  let total: Int
+  let truncated: Bool
+  let nextStart: Any
+}
+
+func eventPage(_ store: EKEventStore, _ request: [String: Any], includeCanceledDefault: Bool) throws -> EventPage {
   let zone = try timeZone(from: request)
   let start = try parseInstant(try requireString(request, "start"))
   let end = try parseInstant(try requireString(request, "end"))
@@ -576,7 +753,7 @@ func listEvents(_ store: EKEventStore, _ request: [String: Any]) throws -> [Stri
     calendars = [try resolveCalendar(store, name)]
   }
   let limit = min(1000, max(1, try optionalInt(request, "limit", default: 200)))
-  let includeCanceled = try optionalBool(request, "includeCanceled") ?? true
+  let includeCanceled = try optionalBool(request, "includeCanceled") ?? includeCanceledDefault
   let query = (try optionalString(request, "query"))?.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
   let predicate = store.predicateForEvents(withStart: start, end: end, calendars: calendars)
   var events = store.events(matching: predicate)
@@ -593,20 +770,105 @@ func listEvents(_ store: EKEventStore, _ request: [String: Any]) throws -> [Stri
       return haystack.contains(query)
     }
   }
-  let truncated = events.count > limit
+  let total = events.count
+  let truncated = total > limit
   let page = truncated ? Array(events.prefix(limit)) : events
+  let nextStart: Any = {
+    guard truncated, let next = events.dropFirst(limit).first else { return NSNull() }
+    let clock = next.isAllDay ? gmtZone() : (next.timeZone ?? zone)
+    return formatInstant(next.startDate, clock)
+  }()
+  return EventPage(zone: zone, page: page, total: total, truncated: truncated, nextStart: nextStart)
+}
+
+func listEvents(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let page = try eventPage(store, request, includeCanceledDefault: false)
+  let includeNotes = try optionalBool(request, "includeNotes") ?? true
+  let includeAttendees = try optionalBool(request, "includeAttendees") ?? true
+  return [
+    "ok": true,
+    "truncated": page.truncated,
+    "total": page.total,
+    "nextStart": page.nextStart,
+    "events": page.page.map {
+      eventJSON($0, page.zone, includeNotes: includeNotes, includeAttendees: includeAttendees)
+    },
+  ]
+}
+
+func freeBusy(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let page = try eventPage(store, request, includeCanceledDefault: false)
+  let intervals: [[String: Any]] = page.page.map { event in
+    let clock = event.isAllDay ? gmtZone() : (event.timeZone ?? page.zone)
+    return [
+      "start": formatInstant(event.startDate, clock),
+      "end": formatInstant(event.endDate, clock),
+      "availability": availabilityName(event.availability),
+      "calendarId": event.calendar.calendarIdentifier,
+      "calendarTitle": event.calendar.title,
+      "allDay": event.isAllDay,
+    ]
+  }
+  return [
+    "ok": true,
+    "truncated": page.truncated,
+    "total": page.total,
+    "nextStart": page.nextStart,
+    "intervals": intervals,
+  ]
+}
+
+func syncStore(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
+  let calendarsBody = listCalendars(store)
+  let includeNotes = try optionalBool(request, "includeNotes") ?? true
+  let includeAttendees = try optionalBool(request, "includeAttendees") ?? true
+  var pageRequest = request
+  var collected: [EKEvent] = []
+  var seen = Set<String>()
+  var fullTotal = 0
+  var truncated = false
+  var nextStart: Any = NSNull()
+  for pageIndex in 0..<40 {
+    let page = try eventPage(store, pageRequest, includeCanceledDefault: false)
+    if pageIndex == 0 { fullTotal = page.total }
+    for event in page.page {
+      let key = "\(event.calendarItemIdentifier)|\(event.occurrenceDate.timeIntervalSince1970)"
+      if seen.insert(key).inserted { collected.append(event) }
+    }
+    if !page.truncated {
+      truncated = false
+      nextStart = NSNull()
+      break
+    }
+    guard let cursor = page.nextStart as? String, cursor != (pageRequest["start"] as? String) else {
+      truncated = true
+      nextStart = page.nextStart
+      break
+    }
+    pageRequest["start"] = cursor
+    truncated = true
+    nextStart = cursor
+  }
+  let zone = try timeZone(from: request)
   return [
     "ok": true,
     "truncated": truncated,
-    "events": page.map { eventJSON($0, zone) },
+    "total": fullTotal,
+    "nextStart": nextStart,
+    "calendars": calendarsBody["calendars"] ?? [],
+    "events": collected.map {
+      eventJSON($0, zone, includeNotes: includeNotes, includeAttendees: includeAttendees)
+    },
   ]
 }
 
 func getEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
   let zone = try timeZone(from: request)
-  let id = try requireString(request, "id")
-  guard let event = findEvent(store, id) else {
-    throw HelperError(code: "not_found", message: "No event with id \(id).")
+  guard let event = try resolveEvent(store, request) else {
+    throw HelperError(
+      code: "not_found",
+      message: "No event with id \(try requireString(request, "id")).",
+    )
   }
   return ["ok": true, "event": eventJSON(event, zone)]
 }
@@ -643,6 +905,8 @@ func createEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [Str
   if let availability = try optionalString(request, "availability") {
     try applyAvailability(availability, to: event)
   }
+  try applyRepeat(request, to: event)
+  try applyAlarm(request, to: event)
   try store.save(event, span: .thisEvent, commit: true)
   let saved = findEvent(store, event.calendarItemIdentifier) ?? event
   return ["ok": true, "event": eventJSON(saved, zone)]
@@ -650,12 +914,14 @@ func createEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [Str
 
 func updateEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
   let zone = try timeZone(from: request)
-  let id = try requireString(request, "id")
-  guard let event = findEvent(store, id) else {
-    throw HelperError(code: "not_found", message: "No event with id \(id).")
+  guard let event = try resolveEvent(store, request) else {
+    throw HelperError(
+      code: "not_found",
+      message: "No event with id \(try requireString(request, "id")).",
+    )
   }
   try requireWritable(event.calendar)
-  let keys = ["title", "start", "end", "allDay", "calendar", "location", "notes", "url", "availability"]
+  let keys = ["title", "start", "end", "allDay", "calendar", "location", "notes", "url", "availability", "repeat", "repeatInterval", "alarmMinutes", "setTimeZone"]
   if keys.allSatisfy({ request[$0] == nil }) {
     throw HelperError(code: "invalid_argument", message: "Nothing to update. Pass at least one field.")
   }
@@ -667,6 +933,8 @@ func updateEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [Str
   }
   if request["start"] != nil || request["end"] != nil || request["allDay"] != nil {
     try applySchedule(request, to: event, zone, creating: false)
+  } else if (try optionalBool(request, "setTimeZone")) == true && !event.isAllDay {
+    event.timeZone = zone
   }
   if let calendarName = try optionalString(request, "calendar") {
     let calendar = try resolveCalendar(store, calendarName)
@@ -695,16 +963,16 @@ func updateEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [Str
   if let availability = try optionalString(request, "availability") {
     try applyAvailability(availability, to: event)
   }
+  try applyRepeat(request, to: event)
+  try applyAlarm(request, to: event)
   let chosen = try span(from: request)
   try store.save(event, span: chosen, commit: true)
-  let saved = findEvent(store, event.calendarItemIdentifier) ?? event
-  return ["ok": true, "event": eventJSON(saved, zone)]
+  return ["ok": true, "event": eventJSON(event, zone)]
 }
 
 func deleteEvent(_ store: EKEventStore, _ request: [String: Any]) throws -> [String: Any] {
   let zone = try timeZone(from: request)
-  let id = try requireString(request, "id")
-  guard let event = findEvent(store, id) else {
+  guard let event = try resolveEvent(store, request) else {
     return ["ok": true, "deleted": false, "notFound": true, "event": NSNull()]
   }
   try requireWritable(event.calendar)
@@ -718,6 +986,8 @@ func perform(_ store: EKEventStore, _ request: [String: Any]) throws -> [String:
   switch command {
   case "list_calendars": return listCalendars(store)
   case "list_events": return try listEvents(store, request)
+  case "freebusy": return try freeBusy(store, request)
+  case "sync": return try syncStore(store, request)
   case "get_event": return try getEvent(store, request)
   case "create_event": return try createEvent(store, request)
   case "update_event": return try updateEvent(store, request)
@@ -727,7 +997,7 @@ func perform(_ store: EKEventStore, _ request: [String: Any]) throws -> [String:
   }
 }
 
-func authorize(_ store: EKEventStore, _ done: @escaping (Result<Void, HelperError>) -> Void) {
+func authorize(_ store: EKEventStore, _ command: String, _ done: @escaping (Result<Void, HelperError>) -> Void) {
   let status = EKEventStore.authorizationStatus(for: .event)
   switch status {
   case .fullAccess:
@@ -743,10 +1013,15 @@ func authorize(_ store: EKEventStore, _ done: @escaping (Result<Void, HelperErro
       message: "Calendar access is restricted on this Mac. \(accessHint)",
     )))
   case .writeOnly:
-    done(.failure(HelperError(
-      code: "access_denied",
-      message: "Calendar access is write-only, so events cannot be read. \(accessHint)",
-    )))
+    let reads = ["list_calendars", "list_events", "get_event", "freebusy", "sync"]
+    if reads.contains(command) {
+      done(.failure(HelperError(
+        code: "access_denied",
+        message: "Calendar access is write-only, so events cannot be read. \(accessHint)",
+      )))
+    } else {
+      done(.success(()))
+    }
   case .notDetermined:
     // The panel is presented by AppKit. Ask only after the app is active,
     // otherwise macOS answers "not granted" without showing a dialog.
@@ -780,15 +1055,25 @@ func authorize(_ store: EKEventStore, _ done: @escaping (Result<Void, HelperErro
   }
 }
 
+prepareProcessFiles()
 let request = readRequest()
 let command = request["command"] as? String ?? ""
 if command == "status" {
   emit(statusPayload())
 }
+if command == "self_test" {
+  do {
+    emit(try selfTestPayload())
+  } catch let error as HelperError {
+    fail(error.code, error.message)
+  } catch {
+    fail("self_test", error.localizedDescription)
+  }
+}
 
 let store = EKEventStore()
 var finished = false
-authorize(store) { result in
+authorize(store, command) { result in
   if finished { return }
   finished = true
   switch result {

@@ -19,6 +19,8 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_SPAN_MS = 400 * 24 * 60 * 60 * 1000;
 const BUNDLE_ID = "com.jamesakeech.swamp.apple-calendar";
 
+const VERSION = "2026.12.16.18";
+
 const ACCESS_HINT =
   "Open System Settings → Privacy & Security → Calendars and turn on full access for Swamp Apple Calendar. If that name is not listed, enable the app that launched swamp (Terminal or Cursor), then run the command again.";
 
@@ -71,6 +73,9 @@ const HelperEventSchema = z.object({
   writable: z.boolean(),
   attendeesTruncated: z.boolean(),
   attendees: z.array(AttendeeSchema),
+  alarms: z.array(z.object({
+    minutesBefore: z.number().int().nullable(),
+  })).default([]),
 });
 
 const EventSchema = HelperEventSchema.extend({
@@ -96,13 +101,36 @@ const CalendarsSchema = z.object({
   fetchedAt: z.string(),
 });
 
+const IntervalSchema = z.object({
+  start: z.string(),
+  end: z.string(),
+  availability: z.string(),
+  calendarId: z.string(),
+  calendarTitle: z.string(),
+  allDay: z.boolean(),
+});
+
+const FreeBusySchema = z.object({
+  start: z.string(),
+  end: z.string(),
+  calendar: z.string().nullable(),
+  count: z.number(),
+  total: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  nextStart: z.string().nullable(),
+  intervals: z.array(IntervalSchema),
+  fetchedAt: z.string(),
+});
+
 const EventsSchema = z.object({
   start: z.string(),
   end: z.string(),
   calendar: z.string().nullable(),
   query: z.string().nullable(),
   count: z.number(),
+  total: z.number().int().nonnegative(),
   truncated: z.boolean(),
+  nextStart: z.string().nullable(),
   events: z.array(EventSchema),
   fetchedAt: z.string(),
 });
@@ -137,14 +165,40 @@ const ListEventsArgs = z.object({
   limit: z.number().int().min(1).max(1000).default(200).describe(
     "Maximum events to return. A full page sets truncated.",
   ),
-  includeCanceled: z.boolean().default(true).describe(
-    "Include events whose status is canceled.",
+  includeCanceled: z.boolean().default(false).describe(
+    "Include events whose status is canceled. Defaults to false.",
+  ),
+  includeNotes: z.boolean().default(true).describe(
+    "Store event notes. Set false to leave notes out of swamp data.",
+  ),
+  includeAttendees: z.boolean().default(true).describe(
+    "Store attendee names and addresses. Set false to leave them out.",
+  ),
+});
+
+const SyncArgs = ListEventsArgs.omit({ query: true });
+
+const FreeBusyArgs = z.object({
+  start: z.string().min(1).optional().describe(
+    "Window start, ISO-8601 or YYYY-MM-DD. Defaults to the start of today in timeZone.",
+  ),
+  end: z.string().min(1).optional().describe(
+    "Window end, exclusive. Defaults to seven days after start.",
+  ),
+  calendar: z.string().min(1).optional().describe(
+    "Calendar title or calendar id. Omit to search every calendar.",
+  ),
+  limit: z.number().int().min(1).max(1000).default(200).describe(
+    "Maximum busy intervals to return.",
   ),
 });
 
 const GetEventArgs = z.object({
   id: z.string().min(1).describe(
-    "calendarItemIdentifier, or an eventIdentifier for one occurrence.",
+    "calendarItemIdentifier or eventIdentifier of the series.",
+  ),
+  occurrenceStart: z.string().min(1).optional().describe(
+    "occurrenceStart of one instance, required when the event repeats.",
   ),
 });
 
@@ -167,11 +221,26 @@ const CreateEventArgs = z.object({
   url: z.string().optional().describe("http or https link."),
   availability: z.enum(["busy", "free", "tentative", "unavailable"]).optional()
     .describe("Free/busy value, when the calendar supports it."),
+  repeat: z.enum(["daily", "weekly", "monthly", "yearly"]).optional().describe(
+    "Repeat the event. Omit for a single event.",
+  ),
+  repeatInterval: z.number().int().min(1).max(999).optional().describe(
+    "Repeat every this many days, weeks, months, or years. Defaults to 1.",
+  ),
+  alarmMinutes: z.number().int().min(0).max(40_320).optional().describe(
+    "Alert this many minutes before the event starts.",
+  ),
+  timeZone: z.string().min(1).optional().describe(
+    "IANA zone for this timed event. Defaults to the behavior time zone.",
+  ),
 });
 
 const UpdateEventArgs = z.object({
   id: z.string().min(1).describe(
-    "calendarItemIdentifier, or an eventIdentifier for one occurrence.",
+    "calendarItemIdentifier or eventIdentifier of the series.",
+  ),
+  occurrenceStart: z.string().min(1).optional().describe(
+    "occurrenceStart of the instance to change. Required when the event repeats.",
   ),
   span: z.enum(["this", "future"]).default("this").describe(
     "For a repeating event, change this occurrence or this and future ones.",
@@ -196,11 +265,26 @@ const UpdateEventArgs = z.object({
   ),
   availability: z.enum(["busy", "free", "tentative", "unavailable"]).optional()
     .describe("Replacement free/busy value."),
+  repeat: z.enum(["daily", "weekly", "monthly", "yearly"]).nullable().optional()
+    .describe("Replacement repeat. Null removes the repeat."),
+  repeatInterval: z.number().int().min(1).max(999).optional().describe(
+    "Replacement repeat interval.",
+  ),
+  alarmMinutes: z.number().int().min(0).max(40_320).nullable().optional()
+    .describe(
+      "Replacement alert, in minutes before the start. Null removes it.",
+    ),
+  timeZone: z.string().min(1).optional().describe(
+    "IANA zone for this timed event.",
+  ),
 });
 
 const DeleteEventArgs = z.object({
   id: z.string().min(1).describe(
-    "calendarItemIdentifier, or an eventIdentifier for one occurrence.",
+    "calendarItemIdentifier or eventIdentifier of the series.",
+  ),
+  occurrenceStart: z.string().min(1).optional().describe(
+    "occurrenceStart of the instance to delete. Required when the event repeats.",
   ),
   span: z.enum(["this", "future"]).default("this").describe(
     "For a repeating event, delete this occurrence or this and future ones.",
@@ -216,8 +300,14 @@ type DataHandle = { name: string };
 
 type ExecContext = {
   globalArgs: GlobalArgs;
+  signal?: AbortSignal;
   logger?: Logger;
+  definition?: { name: string };
   extensionFile?: (path: string) => string;
+  readModelData?: (
+    modelName: string,
+    specName?: string,
+  ) => Promise<Array<{ name: string; attributes?: Record<string, unknown> }>>;
   writeResource: (
     specName: string,
     name: string,
@@ -253,6 +343,15 @@ function zoneFrom(globalArgs: GlobalArgs): string {
     Intl.DateTimeFormat().resolvedOptions().timeZone;
   assertTimeZone(zone);
   return zone;
+}
+
+function zoneFor(
+  explicit: string | undefined,
+  globalArgs: GlobalArgs,
+): string {
+  if (explicit === undefined) return zoneFrom(globalArgs);
+  assertTimeZone(explicit);
+  return explicit;
 }
 
 function formatYmd(date: Date, timeZone: string): string {
@@ -368,14 +467,65 @@ function assertHttpUrl(value: string): void {
   }
 }
 
-function eventInstanceName(id: string): string {
+function sanitizeInstanceId(id: string): string {
   const clean = id.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_")
-    .slice(0, 120);
-  return `event-${clean || "unknown"}`;
+    .slice(0, 80);
+  return clean || "unknown";
 }
 
-function changeInstanceName(id: string): string {
-  return `change-${eventInstanceName(id).slice("event-".length)}`;
+function eventInstanceName(
+  id: string,
+  occurrenceStart?: string | null,
+): string {
+  const occurrence = occurrenceStart
+    ? `-${sanitizeInstanceId(occurrenceStart)}`
+    : "";
+  return `event-${sanitizeInstanceId(id)}${occurrence}`.slice(0, 200);
+}
+
+function inCalendarScope(
+  attributes: Record<string, unknown>,
+  calendar: string | null,
+): boolean {
+  if (!calendar) return true;
+  const wanted = calendar.toLowerCase();
+  const title = String(attributes.calendarTitle ?? "").toLowerCase();
+  return attributes.calendarId === calendar || title === wanted;
+}
+
+async function dropStaleEvents(
+  ctx: ExecContext,
+  seen: Set<string>,
+  windowStart: string,
+  windowEnd: string,
+  calendar: string | null = null,
+): Promise<void> {
+  if (!ctx.deleteResource || !ctx.readModelData || !ctx.definition?.name) {
+    return;
+  }
+  const startMs = Date.parse(windowStart);
+  const endMs = Date.parse(windowEnd);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return;
+  const rows = await ctx.readModelData(ctx.definition.name, "event");
+  for (const row of rows) {
+    if (seen.has(row.name)) continue;
+    const attributes = row.attributes ?? {};
+    if (!inCalendarScope(attributes, calendar)) continue;
+    const eventStart = Date.parse(String(attributes.start ?? ""));
+    const eventEnd = Date.parse(String(attributes.end ?? ""));
+    if (Number.isNaN(eventStart) || Number.isNaN(eventEnd)) continue;
+    const overlaps = eventStart < endMs && eventEnd > startMs;
+    if (overlaps) await ctx.deleteResource(row.name);
+  }
+}
+
+function changeInstanceName(
+  id: string,
+  occurrenceStart?: string | null,
+): string {
+  return `change-${
+    eventInstanceName(id, occurrenceStart).slice("event-".length)
+  }`;
 }
 
 function readHelperPayload(payload: unknown): Record<string, unknown> {
@@ -386,10 +536,13 @@ function readHelperPayload(payload: unknown): Record<string, unknown> {
   }
   const body = payload as Record<string, unknown>;
   if (body.ok !== true) {
+    const code = typeof body.code === "string" && body.code.length > 0
+      ? body.code
+      : "eventkit";
     const message = typeof body.message === "string"
       ? body.message
       : "EventKit helper failed.";
-    throw new Error(message);
+    throw new Error(`${code}: ${message}`);
   }
   return body;
 }
@@ -432,6 +585,30 @@ async function sha256(text: string): Promise<string> {
     .join("");
 }
 
+async function helperIsReady(app: string): Promise<boolean> {
+  try {
+    const binary = `${app}/Contents/MacOS/apple-calendar-helper`;
+    const marker = `${app}/Contents/MacOS/.signed`;
+    return (await Deno.stat(binary)).isFile && (await Deno.stat(marker)).isFile;
+  } catch {
+    return false;
+  }
+}
+
+async function pruneHelperCache(root: string, keep: string): Promise<void> {
+  try {
+    for await (const entry of Deno.readDir(root)) {
+      if (!entry.isDirectory || entry.name === keep) continue;
+      if (entry.name.startsWith(".staging-")) continue;
+      await Deno.remove(`${root}/${entry.name}`, { recursive: true }).catch(
+        () => {},
+      );
+    }
+  } catch {
+    // The cache directory is created on the first successful build.
+  }
+}
+
 async function compileHelperApp(ctx: ExecContext): Promise<string> {
   if (Deno.build.os !== "darwin") {
     throw new Error("@jamesakeech/apple-calendar requires macOS.");
@@ -454,71 +631,89 @@ async function compileHelperApp(ctx: ExecContext): Promise<string> {
       "HOME is not set, so the EventKit helper cannot be cached.",
     );
   }
-  const app =
-    `${home}/Library/Caches/jamesakeech-apple-calendar/${hash}/Swamp Apple Calendar.app`;
-  const binary = `${app}/Contents/MacOS/apple-calendar-helper`;
+  const root = `${home}/Library/Caches/jamesakeech-apple-calendar`;
+  const app = `${root}/${hash}/Swamp Apple Calendar.app`;
+  if (await helperIsReady(app)) return app;
+  const stagingRoot = `${root}/.staging-${hash}-${crypto.randomUUID()}`;
+  const stagingApp = `${stagingRoot}/Swamp Apple Calendar.app`;
+  const binary = `${stagingApp}/Contents/MacOS/apple-calendar-helper`;
   try {
-    if ((await Deno.stat(binary)).isFile) return app;
-  } catch {
-    // Compile on first use and whenever the helper source changes.
-  }
-  await Deno.mkdir(`${app}/Contents/MacOS`, { recursive: true });
-  const sourcePath = `${app}/Contents/MacOS/main.swift`;
-  const plistPath = `${app}/Contents/Info.plist`;
-  await Deno.writeTextFile(sourcePath, source);
-  await Deno.writeTextFile(plistPath, plist);
-  // EventKit is a native framework. The helper is an app so macOS can show
-  // the Calendar permission panel; a bare executable is denied without one.
-  // swamp-quality-ignore deno-command
-  const compiled = await new Deno.Command(ctx.globalArgs.swiftc, {
-    args: [
-      "-swift-version",
-      "5",
-      "-O",
-      "-target",
-      `${swiftArch()}-apple-macosx14.0`,
-      "-framework",
-      "EventKit",
-      "-framework",
-      "Foundation",
-      "-framework",
-      "AppKit",
-      "-Xlinker",
-      "-sectcreate",
-      "-Xlinker",
-      "__TEXT",
-      "-Xlinker",
-      "__info_plist",
-      "-Xlinker",
-      plistPath,
-      "-o",
-      binary,
-      sourcePath,
-    ],
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  if (compiled.code !== 0) {
-    const detail = new TextDecoder().decode(compiled.stderr).trim();
-    throw new Error(
-      `Could not compile the EventKit helper with ${ctx.globalArgs.swiftc}. ${
-        detail.slice(0, 1500)
-      }`,
+    await Deno.mkdir(`${stagingApp}/Contents/MacOS`, { recursive: true });
+    const sourcePath = `${stagingApp}/Contents/MacOS/main.swift`;
+    const plistPath = `${stagingApp}/Contents/Info.plist`;
+    await Deno.writeTextFile(sourcePath, source);
+    await Deno.writeTextFile(plistPath, plist);
+    // EventKit is a native framework. The helper is an app so macOS can show
+    // the Calendar permission panel; a bare executable is denied without one.
+    // swamp-quality-ignore deno-command
+    const compiled = await new Deno.Command(ctx.globalArgs.swiftc, {
+      args: [
+        "-swift-version",
+        "5",
+        "-O",
+        "-target",
+        `${swiftArch()}-apple-macosx14.0`,
+        "-framework",
+        "EventKit",
+        "-framework",
+        "Foundation",
+        "-framework",
+        "AppKit",
+        "-Xlinker",
+        "-sectcreate",
+        "-Xlinker",
+        "__TEXT",
+        "-Xlinker",
+        "__info_plist",
+        "-Xlinker",
+        plistPath,
+        "-o",
+        binary,
+        sourcePath,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    if (compiled.code !== 0) {
+      const detail = new TextDecoder().decode(compiled.stderr).trim();
+      throw new Error(
+        `Could not compile the EventKit helper with ${ctx.globalArgs.swiftc}. ${
+          detail.slice(0, 1500)
+        }`,
+      );
+    }
+    // Ad-hoc signature gives the helper a stable identity for Calendar permission.
+    // swamp-quality-ignore deno-command
+    const signed = await new Deno.Command("codesign", {
+      args: [
+        "--force",
+        "--deep",
+        "--sign",
+        "-",
+        "--identifier",
+        BUNDLE_ID,
+        stagingApp,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    if (signed.code !== 0) {
+      const detail = new TextDecoder().decode(signed.stderr).trim();
+      throw new Error(
+        `Could not sign the EventKit helper. ${detail.slice(0, 800)}`,
+      );
+    }
+    await Deno.writeTextFile(
+      `${stagingApp}/Contents/MacOS/.signed`,
+      `${hash}\n`,
     );
+    await Deno.mkdir(`${root}/${hash}`, { recursive: true });
+    await Deno.remove(app, { recursive: true }).catch(() => {});
+    await Deno.rename(stagingApp, app);
+  } finally {
+    await Deno.remove(stagingRoot, { recursive: true }).catch(() => {});
   }
-  // Ad-hoc signature gives the helper a stable identity for Calendar permission.
-  // swamp-quality-ignore deno-command
-  const signed = await new Deno.Command("codesign", {
-    args: ["--force", "--deep", "--sign", "-", "--identifier", BUNDLE_ID, app],
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  if (signed.code !== 0) {
-    const detail = new TextDecoder().decode(signed.stderr).trim();
-    throw new Error(
-      `Could not sign the EventKit helper. ${detail.slice(0, 800)}`,
-    );
-  }
+  await pruneHelperCache(root, hash);
   return app;
 }
 
@@ -544,9 +739,15 @@ function parseHelperOutput(
   }
 }
 
+function commandSignal(ctx: ExecContext): AbortSignal {
+  const timeout = AbortSignal.timeout(190_000);
+  return ctx.signal ? AbortSignal.any([timeout, ctx.signal]) : timeout;
+}
+
 async function runBinary(
   binary: string,
   request: HelperRequest,
+  signal: AbortSignal,
 ): Promise<unknown> {
   // Direct helper override. No shell; the path is the executable.
   // swamp-quality-ignore deno-command
@@ -554,7 +755,7 @@ async function runBinary(
     stdin: "piped",
     stdout: "piped",
     stderr: "piped",
-    signal: AbortSignal.timeout(190_000),
+    signal,
   }).spawn();
   const writer = proc.stdin.getWriter();
   await writer.write(new TextEncoder().encode(JSON.stringify(request)));
@@ -567,7 +768,21 @@ async function runBinary(
   );
 }
 
-async function runApp(app: string, request: HelperRequest): Promise<unknown> {
+async function stopHelper(pidPath: string): Promise<void> {
+  try {
+    const pid = Number((await Deno.readTextFile(pidPath)).trim());
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    Deno.kill(pid, "SIGTERM");
+  } catch {
+    // The helper already exited, or it never wrote a pid.
+  }
+}
+
+async function runApp(
+  app: string,
+  request: HelperRequest,
+  signal: AbortSignal,
+): Promise<unknown> {
   const req = await Deno.makeTempFile({
     prefix: "apple-cal-",
     suffix: ".json",
@@ -575,6 +790,14 @@ async function runApp(app: string, request: HelperRequest): Promise<unknown> {
   const resp = await Deno.makeTempFile({
     prefix: "apple-cal-",
     suffix: ".json",
+  });
+  const log = await Deno.makeTempFile({
+    prefix: "apple-cal-",
+    suffix: ".log",
+  });
+  const pidPath = await Deno.makeTempFile({
+    prefix: "apple-cal-",
+    suffix: ".pid",
   });
   try {
     await Deno.writeTextFile(req, JSON.stringify(request));
@@ -591,20 +814,44 @@ async function runApp(app: string, request: HelperRequest): Promise<unknown> {
         req,
         "--response",
         resp,
+        "--log",
+        log,
+        "--pid",
+        pidPath,
       ],
       stdout: "piped",
       stderr: "piped",
-      signal: AbortSignal.timeout(190_000),
+      signal,
     }).output();
     const body = (await Deno.readTextFile(resp)).trim();
+    const logged = (await Deno.readTextFile(log).catch(() => "")).trim();
+    const openError = new TextDecoder().decode(result.stderr).trim();
     return parseHelperOutput(
       body,
-      new TextDecoder().decode(result.stderr).trim(),
+      [logged, openError].filter(Boolean).join(" "),
       result.code,
     );
+  } catch (error) {
+    await stopHelper(pidPath);
+    const logged = (await Deno.readTextFile(log).catch(() => "")).trim();
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new Error(
+        `Timed out waiting for Calendar. ${logged} ${ACCESS_HINT}`.trim(),
+      );
+    }
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new Error(`Calendar request was cancelled. ${logged}`.trim());
+    }
+    if (logged && error instanceof Error) {
+      throw new Error(`${error.message} ${logged.slice(0, 500)}`);
+    }
+    throw error;
   } finally {
     await Deno.remove(req).catch(() => {});
     await Deno.remove(resp).catch(() => {});
+    await Deno.remove(`${resp}.partial`).catch(() => {});
+    await Deno.remove(log).catch(() => {});
+    await Deno.remove(pidPath).catch(() => {});
   }
 }
 
@@ -613,12 +860,13 @@ async function runEventKit(
   ctx: ExecContext,
 ): Promise<unknown> {
   try {
+    const signal = commandSignal(ctx);
     const override = ctx.globalArgs.helperBinary;
     if (override && !override.endsWith(".app")) {
-      return await runBinary(override, request);
+      return await runBinary(override, request, signal);
     }
     const app = override ?? await compileHelperApp(ctx);
-    return await runApp(app, request);
+    return await runApp(app, request, signal);
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
       throw new Error(`Timed out waiting for Calendar. ${ACCESS_HINT}`);
@@ -647,7 +895,7 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
 
   return {
     type: "@jamesakeech/apple-calendar",
-    version: "2026.12.16.1",
+    version: VERSION,
     globalArguments: GlobalArgsSchema,
     resources: {
       access: {
@@ -668,6 +916,12 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
         lifetime: "infinite",
         garbageCollection: 5,
       },
+      freebusy: {
+        description: "Busy intervals with no titles, notes, or attendees",
+        schema: FreeBusySchema,
+        lifetime: "infinite",
+        garbageCollection: 5,
+      },
       event: {
         description: "One event fetched, created, or updated",
         schema: EventSchema,
@@ -683,10 +937,8 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
     },
     checks: {
       macos: {
-        description:
-          "Apple Calendar changes run on macOS, where EventKit exists",
+        description: "Apple Calendar runs on macOS, where EventKit exists",
         labels: ["policy"],
-        appliesTo: ["create_event", "update_event", "delete_event"],
         execute: async (context: { globalArgs: GlobalArgs }) => {
           if (Deno.build.os !== "darwin") {
             return {
@@ -781,11 +1033,18 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
           "List events in a window. Defaults to the next seven local days. Events that overlap the window are included. The end is exclusive.",
         kind: "list",
         arguments: ListEventsArgs,
-        outputSpec: [{
-          name: "events",
-          type: "resource",
-          description: "Events in the requested window",
-        }],
+        outputSpec: [
+          {
+            name: "events",
+            type: "resource",
+            description: "Events in the requested window",
+          },
+          {
+            name: "event",
+            type: "resource",
+            description: "One event from that window",
+          },
+        ],
         execute: async (
           input: z.input<typeof ListEventsArgs>,
           ctx: ExecContext,
@@ -816,6 +1075,8 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
             end,
             limit: args.limit,
             includeCanceled: args.includeCanceled,
+            includeNotes: args.includeNotes,
+            includeAttendees: args.includeAttendees,
             timeZone: zone,
           };
           if (args.calendar) request.calendar = args.calendar;
@@ -830,22 +1091,220 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
             calendar: args.calendar ?? null,
             query: args.query ?? null,
             count: events.length,
+            total: typeof body.total === "number" ? body.total : events.length,
             truncated: body.truncated === true,
+            nextStart: typeof body.nextStart === "string"
+              ? body.nextStart
+              : null,
             events,
             fetchedAt,
           });
           ctx.logger?.info("Listed {count} event(s)", { count: record.count });
+          const handles: DataHandle[] = [];
+          const seen = new Set<string>();
+          for (const event of events) {
+            const name = eventInstanceName(event.id, event.occurrenceStart);
+            seen.add(name);
+            handles.push(
+              await ctx.writeResource("event", name, asRecord(event)),
+            );
+          }
+          handles.push(
+            await ctx.writeResource("events", "events", asRecord(record)),
+          );
+          await dropStaleEvents(ctx, seen, start, end);
+          return { dataHandles: handles };
+        },
+      },
+      freebusy: {
+        description:
+          "List busy intervals in a window. Omits titles, notes, locations, and attendees. Canceled events are left out.",
+        kind: "list",
+        arguments: FreeBusyArgs,
+        outputSpec: [{
+          name: "freebusy",
+          type: "resource",
+          description: "Busy intervals in the requested window",
+        }],
+        execute: async (
+          input: z.input<typeof FreeBusyArgs>,
+          ctx: ExecContext,
+        ): Promise<{ dataHandles: DataHandle[] }> => {
+          const args = FreeBusyArgs.parse(input);
+          ctx.logger?.info("Reading free/busy");
+          const zone = zoneFrom(ctx.globalArgs);
+          if ((args.start === undefined) !== (args.end === undefined)) {
+            throw new Error(
+              "Pass both start and end, or neither to use the next 7 days.",
+            );
+          }
+          let start: string;
+          let end: string;
+          if (args.start === undefined || args.end === undefined) {
+            const today = startOfZonedDay(now(), zone);
+            start = today.toISOString();
+            end = addCalendarDays(today, 7, zone).toISOString();
+          } else {
+            assertSameDateStyle(args.start, args.end);
+            assertOrdered(args.start, args.end, zone);
+            start = toInstant(args.start, zone, "start").toISOString();
+            end = toInstant(args.end, zone, "end").toISOString();
+          }
+          const request: HelperRequest = {
+            command: "freebusy",
+            start,
+            end,
+            limit: args.limit,
+            includeCanceled: false,
+            timeZone: zone,
+          };
+          if (args.calendar) request.calendar = args.calendar;
+          const body = await call(request, ctx);
+          const fetchedAt = new Date().toISOString();
+          const intervals = Array.isArray(body.intervals) ? body.intervals : [];
+          const record = FreeBusySchema.parse({
+            start,
+            end,
+            calendar: args.calendar ?? null,
+            count: intervals.length,
+            total: typeof body.total === "number"
+              ? body.total
+              : intervals.length,
+            truncated: body.truncated === true,
+            nextStart: typeof body.nextStart === "string"
+              ? body.nextStart
+              : null,
+            intervals,
+            fetchedAt,
+          });
+          ctx.logger?.info("Read {count} busy interval(s)", {
+            count: record.count,
+          });
           const handle = await ctx.writeResource(
-            "events",
-            "events",
+            "freebusy",
+            "freebusy",
             asRecord(record),
           );
           return { dataHandles: [handle] };
         },
       },
+      sync: {
+        description:
+          "Refresh calendars and the events in a window from EventKit. Defaults to the next seven local days. Stores the calendar list and each event. Drops stored events in that window that EventKit no longer returns. A truncated result is kept and does not drop anything.",
+        arguments: SyncArgs,
+        outputSpec: [
+          {
+            name: "calendars",
+            type: "resource",
+            description: "Calendars visible to EventKit",
+          },
+          {
+            name: "events",
+            type: "resource",
+            description: "Events in the synced window",
+          },
+          {
+            name: "event",
+            type: "resource",
+            description: "One event from that window",
+          },
+        ],
+        execute: async (
+          input: z.input<typeof SyncArgs>,
+          ctx: ExecContext,
+        ): Promise<{ dataHandles: DataHandle[] }> => {
+          const args = SyncArgs.parse(input);
+          ctx.logger?.info("Syncing Calendar");
+          const zone = zoneFrom(ctx.globalArgs);
+          if ((args.start === undefined) !== (args.end === undefined)) {
+            throw new Error(
+              "Pass both start and end, or neither to use the next 7 days.",
+            );
+          }
+          let start: string;
+          let end: string;
+          if (args.start === undefined || args.end === undefined) {
+            const today = startOfZonedDay(now(), zone);
+            start = today.toISOString();
+            end = addCalendarDays(today, 7, zone).toISOString();
+          } else {
+            assertSameDateStyle(args.start, args.end);
+            assertOrdered(args.start, args.end, zone);
+            start = toInstant(args.start, zone, "start").toISOString();
+            end = toInstant(args.end, zone, "end").toISOString();
+          }
+          const request: HelperRequest = {
+            command: "sync",
+            start,
+            end,
+            limit: args.limit,
+            includeCanceled: args.includeCanceled,
+            includeNotes: args.includeNotes,
+            includeAttendees: args.includeAttendees,
+            timeZone: zone,
+          };
+          if (args.calendar) request.calendar = args.calendar;
+          const body = await call(request, ctx);
+          const fetchedAt = new Date().toISOString();
+          const rawCalendars = Array.isArray(body.calendars)
+            ? body.calendars
+            : [];
+          const calendars = CalendarsSchema.parse({
+            count: rawCalendars.length,
+            calendars: rawCalendars,
+            fetchedAt,
+          });
+          const rawEvents = Array.isArray(body.events) ? body.events : [];
+          const events = rawEvents.map((event) => stampEvent(event, fetchedAt));
+          const record = EventsSchema.parse({
+            start,
+            end,
+            calendar: args.calendar ?? null,
+            query: null,
+            count: events.length,
+            total: typeof body.total === "number" ? body.total : events.length,
+            truncated: body.truncated === true,
+            nextStart: typeof body.nextStart === "string"
+              ? body.nextStart
+              : null,
+            events,
+            fetchedAt,
+          });
+          ctx.logger?.info(
+            "Synced {calendars} calendar(s) and {events} event(s)",
+            { calendars: calendars.count, events: record.count },
+          );
+          const handles: DataHandle[] = [
+            await ctx.writeResource(
+              "calendars",
+              "calendars",
+              asRecord(calendars),
+            ),
+          ];
+          const seen = new Set<string>();
+          for (const event of events) {
+            const name = eventInstanceName(event.id, event.occurrenceStart);
+            seen.add(name);
+            handles.push(
+              await ctx.writeResource("event", name, asRecord(event)),
+            );
+          }
+          handles.push(
+            await ctx.writeResource("events", "events", asRecord(record)),
+          );
+          if (record.truncated) {
+            ctx.logger?.warning?.(
+              "Sync is truncated, so stored events were left in place",
+            );
+          } else {
+            await dropStaleEvents(ctx, seen, start, end, args.calendar ?? null);
+          }
+          return { dataHandles: handles };
+        },
+      },
       get_event: {
         description:
-          "Read one event by its calendar item id, or by an event id when the id names one occurrence of a repeating event.",
+          "Read one event by its calendar item id. Pass occurrenceStart to select one instance of a repeating event.",
         kind: "read",
         arguments: GetEventArgs,
         outputSpec: [{
@@ -859,18 +1318,22 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
         ): Promise<{ dataHandles: DataHandle[] }> => {
           const args = GetEventArgs.parse(input);
           ctx.logger?.info("Reading an event");
-          const body = await call({
+          const request: HelperRequest = {
             command: "get_event",
             id: args.id,
             timeZone: zoneFrom(ctx.globalArgs),
-          }, ctx);
+          };
+          if (args.occurrenceStart) {
+            request.occurrenceStart = args.occurrenceStart;
+          }
+          const body = await call(request, ctx);
           const event = stampEvent(body.event, new Date().toISOString());
           ctx.logger?.info("Read an event from {calendar}", {
             calendar: event.calendarTitle,
           });
           const handle = await ctx.writeResource(
             "event",
-            eventInstanceName(event.id),
+            eventInstanceName(event.id, event.occurrenceStart),
             asRecord(event),
           );
           return { dataHandles: [handle] };
@@ -898,7 +1361,7 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
         ): Promise<{ dataHandles: DataHandle[] }> => {
           const args = CreateEventArgs.parse(input);
           ctx.logger?.info("Creating an event");
-          const zone = zoneFrom(ctx.globalArgs);
+          const zone = zoneFor(args.timeZone, ctx.globalArgs);
           assertSameDateStyle(args.start, args.end);
           const allDay = args.allDay ||
             (DAY.test(args.start) && DAY.test(args.end));
@@ -917,6 +1380,14 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
           if (args.notes !== undefined) request.notes = args.notes;
           if (args.url !== undefined) request.url = args.url;
           if (args.availability) request.availability = args.availability;
+          if (args.repeat) request.repeat = args.repeat;
+          if (args.repeatInterval !== undefined) {
+            request.repeatInterval = args.repeatInterval;
+          }
+          if (args.alarmMinutes !== undefined) {
+            request.alarmMinutes = args.alarmMinutes;
+          }
+          if (args.timeZone) request.setTimeZone = true;
           const body = await call(request, ctx);
           const fetchedAt = new Date().toISOString();
           const event = stampEvent(body.event, fetchedAt);
@@ -932,12 +1403,12 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
           });
           const eventHandle = await ctx.writeResource(
             "event",
-            eventInstanceName(event.id),
+            eventInstanceName(event.id, event.occurrenceStart),
             asRecord(event),
           );
           const changeHandle = await ctx.writeResource(
             "change",
-            changeInstanceName(event.id),
+            changeInstanceName(event.id, event.occurrenceStart),
             asRecord(change),
           );
           return { dataHandles: [eventHandle, changeHandle] };
@@ -945,7 +1416,7 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
       },
       update_event: {
         description:
-          "Change an existing event. Pass null for location, notes, or url to clear that field. span is this (one occurrence) or future.",
+          "Change an existing event. Pass null for location, notes, or url to clear that field. A repeating event needs occurrenceStart. span is this (one occurrence) or future.",
         arguments: UpdateEventArgs,
         outputSpec: [
           {
@@ -965,7 +1436,7 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
         ): Promise<{ dataHandles: DataHandle[] }> => {
           const args = UpdateEventArgs.parse(input);
           ctx.logger?.info("Updating an event");
-          const zone = zoneFrom(ctx.globalArgs);
+          const zone = zoneFor(args.timeZone, ctx.globalArgs);
           const fields = [
             "title",
             "start",
@@ -976,11 +1447,21 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
             "notes",
             "url",
             "availability",
+            "repeat",
+            "repeatInterval",
+            "alarmMinutes",
+            "timeZone",
           ] as const;
           if (fields.every((key) => args[key] === undefined)) {
             throw new Error("Nothing to update. Pass at least one field.");
           }
           if (args.url) assertHttpUrl(args.url);
+          if (
+            args.allDay !== undefined &&
+            (args.start === undefined || args.end === undefined)
+          ) {
+            throw new Error("Changing allDay requires both start and end.");
+          }
           if (args.start !== undefined && args.end !== undefined) {
             assertSameDateStyle(args.start, args.end);
             assertOrdered(args.start, args.end, zone);
@@ -991,6 +1472,10 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
             span: args.span,
             timeZone: zone,
           };
+          if (args.occurrenceStart) {
+            request.occurrenceStart = args.occurrenceStart;
+          }
+          if (args.timeZone) request.setTimeZone = true;
           for (const key of fields) {
             if (args[key] !== undefined) request[key] = args[key];
           }
@@ -1007,12 +1492,12 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
           ctx.logger?.info("Updated an event");
           const eventHandle = await ctx.writeResource(
             "event",
-            eventInstanceName(event.id),
+            eventInstanceName(event.id, event.occurrenceStart),
             asRecord(event),
           );
           const changeHandle = await ctx.writeResource(
             "change",
-            changeInstanceName(event.id),
+            changeInstanceName(event.id, event.occurrenceStart),
             asRecord(change),
           );
           return { dataHandles: [eventHandle, changeHandle] };
@@ -1020,7 +1505,7 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
       },
       delete_event: {
         description:
-          "Delete an event. Deleting an id that is already gone succeeds and reports notFound. span is this or future.",
+          "Delete an event. Deleting an id that is already gone succeeds and reports notFound. A repeating event needs occurrenceStart. span is this or future.",
         arguments: DeleteEventArgs,
         outputSpec: [{
           name: "change",
@@ -1033,12 +1518,16 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
         ): Promise<{ dataHandles: DataHandle[] }> => {
           const args = DeleteEventArgs.parse(input);
           ctx.logger?.info("Deleting an event");
-          const body = await call({
+          const request: HelperRequest = {
             command: "delete_event",
             id: args.id,
             span: args.span,
             timeZone: zoneFrom(ctx.globalArgs),
-          }, ctx);
+          };
+          if (args.occurrenceStart) {
+            request.occurrenceStart = args.occurrenceStart;
+          }
+          const body = await call(request, ctx);
           const fetchedAt = new Date().toISOString();
           const event = body.event === null || body.event === undefined
             ? null
@@ -1051,8 +1540,13 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
             fetchedAt,
           });
           const id = event?.id ?? args.id;
+          const occurrence = event?.occurrenceStart ?? args.occurrenceStart ??
+            null;
           if (change.deleted || change.notFound) {
-            await ctx.deleteResource?.(eventInstanceName(id));
+            await ctx.deleteResource?.(eventInstanceName(id, occurrence));
+            if (occurrence) {
+              await ctx.deleteResource?.(eventInstanceName(id));
+            }
           }
           ctx.logger?.info("Delete finished", {
             deleted: change.deleted,
@@ -1060,7 +1554,7 @@ export function createAppleCalendarBehavior(options: BehaviorOptions = {}) {
           });
           const handle = await ctx.writeResource(
             "change",
-            changeInstanceName(id),
+            changeInstanceName(id, occurrence),
             asRecord(change),
           );
           return { dataHandles: [handle] };
@@ -1076,5 +1570,109 @@ const definition = createAppleCalendarBehavior();
 export const model = {
   ...definition,
   type: "@jamesakeech/apple-calendar",
-  version: "2026.12.16.1",
+  version: "2026.12.16.18",
+  upgrades: [
+    {
+      toVersion: "2026.12.16.2",
+      description:
+        "Address one occurrence of a repeating event with occurrenceStart. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.3",
+      description:
+        "Store all-day events as midnight GMT so the calendar date does not shift west of GMT. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.4",
+      description:
+        "Keep an event's time zone when only its start or end changes. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.5",
+      description:
+        "Require start and end when allDay is set or cleared. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.6",
+      description:
+        "Cache the EventKit helper only after codesign succeeds, and remove older builds. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.7",
+      description:
+        "Surface the helper log, and stop the helper if Calendar permission times out. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.8",
+      description:
+        "Stop the helper when the behavior run is cancelled. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.9",
+      description:
+        "Include the helper error code on method failures. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.10",
+      description:
+        "Store each listed event on its own, and check macOS for every method. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.11",
+      description:
+        "Report the full match count and the next event start when a list is truncated. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.12",
+      description:
+        "Allow create, update, and delete when Calendar access is write-only. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.13",
+      description:
+        "Create and update a repeating event, and set or clear an alarm. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.14",
+      description:
+        "A create or update can set the event time zone. The behavior time zone is unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.15",
+      description:
+        "Add free/busy, and let list_events omit notes and attendees. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.16",
+      description:
+        "Hide canceled events unless includeCanceled is set. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.17",
+      description:
+        "Add a helper self-test for GMT all-day dates and occurrence selection. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+    {
+      toVersion: "2026.12.16.18",
+      description:
+        "Add sync to refresh calendars and events together. Global arguments are unchanged.",
+      upgradeAttributes: (previous: Record<string, unknown>) => previous,
+    },
+  ],
 };
