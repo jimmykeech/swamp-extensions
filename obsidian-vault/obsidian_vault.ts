@@ -1337,10 +1337,18 @@ async function dailyNote(
   const abs = await resolveInside(vault.rootReal, relativePath, false);
   try {
     const read = await readVaultText(abs);
-    return {
-      note: describeNote(relativePath, read.text, read.bytes, read.modifiedAt),
-      result: "unchanged",
-    };
+    if (options.content === undefined || options.content === read.text) {
+      return {
+        note: describeNote(
+          relativePath,
+          read.text,
+          read.bytes,
+          read.modifiedAt,
+        ),
+        result: "unchanged",
+      };
+    }
+    return await writeNote(vault, relativePath, options.content, true);
   } catch (error) {
     const missing = error instanceof Deno.errors.NotFound ||
       (error instanceof Error &&
@@ -1431,7 +1439,7 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.4",
+  version: "2026.12.16.5",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -1448,6 +1456,12 @@ export const behavior = {
       toVersion: "2026.12.16.4",
       description:
         "Keep blank lines inside frontmatter lists. No schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.5",
+      description:
+        "Write daily content when the note already exists. No schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

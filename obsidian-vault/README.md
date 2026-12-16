@@ -81,7 +81,8 @@ swamp behavior run obsidian-vault setProperties \
 `.obsidian/daily-notes.json` unless the behavior's daily settings override them.
 `create` adds the note when it is missing, copying the configured template when
 there is one. `{{date}}`, `{{title}}`, and `{{time}}` in that template are
-filled in.
+filled in. Passing `content` for a note that already exists replaces that note.
+The same text leaves the file unchanged.
 
 ```sh
 swamp behavior run obsidian-vault daily --input date=2026-12-16 --input create=true --json

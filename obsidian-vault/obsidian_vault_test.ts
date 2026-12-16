@@ -414,6 +414,23 @@ Deno.test("daily note uses the plugin folder and format", async () => {
   });
 });
 
+Deno.test("daily writes supplied content over an existing note", async () => {
+  await withVault({ "2026-12-16.md": "# Old\n" }, async (root) => {
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const same = await vaultFiles.daily(vault, {
+      date: "2026-12-16",
+      content: "# Old\n",
+    });
+    assertEquals(same.result, "unchanged");
+    const updated = await vaultFiles.daily(vault, {
+      date: "2026-12-16",
+      content: "# New\n",
+    });
+    assertEquals(updated.result, "updated");
+    assertEquals(updated.note.content, "# New\n");
+  });
+});
+
 Deno.test("daily format override replaces the plugin format", () => {
   assertEquals(
     vaultFiles.formatDaily(new Date(2026, 11, 16), "YYYYMMDD"),
