@@ -33,7 +33,7 @@ import {
 /** Extension name, used as the instrumentation scope. */
 const INSTRUMENTATION_NAME = "@jamesakeech/hashicorp-vault";
 /** Kept in step with `version` in manifest.yaml. */
-export const INSTRUMENTATION_VERSION = "2026.11.14.1";
+export const INSTRUMENTATION_VERSION = "2026.12.13.4";
 
 /** Returns the tracer for this extension. No-op unless the host configured a provider. */
 export function getTracer(): Tracer {
@@ -136,6 +136,10 @@ export function recordCount(
  * Values shorter than four characters are left alone: replacing every "a" in a
  * diagnostic destroys the diagnostic, and a three-character secret is not
  * something this can protect.
+ *
+ * A Vault error often quotes the JSON-escaped form (`\"`, `\\`) rather than
+ * the raw string. When that form differs from the raw secret and is at least
+ * four characters, it is stripped as well.
  */
 export function redactSecret(
   text: string,
@@ -146,6 +150,10 @@ export function redactSecret(
   for (const secret of list) {
     if (secret.length < 4) continue;
     out = out.split(secret).join("[redacted]");
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    if (escaped !== secret && escaped.length >= 4) {
+      out = out.split(escaped).join("[redacted]");
+    }
   }
   return out;
 }

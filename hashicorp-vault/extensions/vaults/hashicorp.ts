@@ -137,6 +137,47 @@ function encodeKeyPath(key: string): string {
 }
 
 /**
+ * KV payload as a swamp vault string: unwrap a lone string `value`,
+ * otherwise JSON-encode the whole object.
+ *
+ * `{ value: "s3cret" }` is how this provider stores a plain string. A
+ * KV object that happens to have a `value` field plus others is still
+ * JSON — unwrapping on `"value" in secretData` would drop the rest.
+ */
+export function formatKvSecret(secretData: Record<string, unknown>): string {
+  const keys = Object.keys(secretData);
+  if (
+    keys.length === 1 &&
+    keys[0] === "value" &&
+    typeof secretData.value === "string"
+  ) {
+    return secretData.value;
+  }
+  return JSON.stringify(secretData);
+}
+
+/**
+ * Collects every string of length >= 4 from a parsed secret, walking objects
+ * and arrays. Shorter strings are skipped: redacting them would destroy
+ * diagnostics (replacing every "a").
+ */
+function collectSecretStrings(value: unknown, into: string[]): void {
+  if (typeof value === "string") {
+    if (value.length >= 4) into.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectSecretStrings(item, into);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const nested of Object.values(value as Record<string, unknown>)) {
+      collectSecretStrings(nested, into);
+    }
+  }
+}
+
+/**
  * Wraps `fetch` so a network-level failure (DNS, connection refused, TLS,
  * timeout) is reported with which Vault operation and key were involved,
  * instead of a bare, context-free fetch error. HTTP-level errors (non-2xx
@@ -280,13 +321,7 @@ export const vault = {
               throw new Error(`Secret '${key}' not found or has no data`);
             }
 
-            // If there's a single 'value' key, return it directly
-            if ("value" in secretData && typeof secretData.value === "string") {
-              return secretData.value;
-            }
-
-            // Otherwise return JSON of all key-value pairs
-            return JSON.stringify(secretData);
+            return formatKvSecret(secretData);
           },
         );
       },
@@ -314,14 +349,10 @@ export const vault = {
               : secretData;
 
             // Everything leaving here as secret material: the value as given,
-            // plus each string field if it parsed as an object. A JSON secret's
-            // fields are what Vault would quote back, not the wrapper.
-            const submitted = [
-              value,
-              ...Object.values(secretData).filter((v): v is string =>
-                typeof v === "string"
-              ),
-            ];
+            // plus every nested string field if it parsed as JSON. A JSON
+            // secret's fields are what Vault would quote back, not the wrapper.
+            const submitted: string[] = [value];
+            collectSecretStrings(secretData, submitted);
 
             const response = await vaultFetch(
               url,
@@ -353,17 +384,24 @@ export const vault = {
             : `${baseUrl}/v1/${parsed.mount}`;
 
           const allKeys: string[] = [];
-          // Set when a cap stopped the walk, so a listing that looks complete
-          // can be told apart from one that was cut short.
+          // Set when a cap stopped the walk. Callers never see a partial
+          // array: after recording span attributes, list throws instead.
           let truncated = false;
+          let truncatedBy: "depth" | "keys" | undefined;
 
           const collectKeys = async (
             path: string,
             prefix: string = "",
             depth: number = 0,
           ): Promise<void> => {
-            if (depth >= MAX_DEPTH || allKeys.length >= MAX_KEYS) {
+            if (depth >= MAX_DEPTH) {
               truncated = true;
+              truncatedBy = "depth";
+              return;
+            }
+            if (allKeys.length >= MAX_KEYS) {
+              truncated = true;
+              truncatedBy = "keys";
               return;
             }
 
@@ -400,6 +438,7 @@ export const vault = {
             for (const key of data.data.keys) {
               if (allKeys.length >= MAX_KEYS) {
                 truncated = true;
+                truncatedBy = "keys";
                 break;
               }
               const fullKey = prefix ? `${prefix}${key}` : key;
@@ -423,6 +462,14 @@ export const vault = {
           await collectKeys(listPath);
           recordCount(Attr.VAULT_KEYS_RETURNED, allKeys.length);
           recordCount(Attr.VAULT_TRUNCATED, truncated);
+          if (truncated) {
+            const reason = truncatedBy === "keys"
+              ? `the key cap (${MAX_KEYS})`
+              : `the depth cap (${MAX_DEPTH})`;
+            throw new Error(
+              `Vault listing is incomplete because ${reason} was hit`,
+            );
+          }
           return allKeys.sort();
         });
       },

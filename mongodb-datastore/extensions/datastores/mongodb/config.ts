@@ -48,7 +48,7 @@ export function blobsCollectionName(cfg: MongoDatastoreConfig): string {
   return `${collectionPrefix(cfg)}_blobs`;
 }
 
-const ENV_LINE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
+const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
 
 export async function loadDotEnv(repoDir: string): Promise<void> {
   const path = `${repoDir}/.env`;

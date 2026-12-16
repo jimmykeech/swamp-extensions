@@ -38,9 +38,10 @@ swamp model method run hardcover sync_reads
 `statusId` filters books by shelf: `1` Want to Read, `2` Currently Reading, `3`
 Read, or `5` Did Not Finish. Omit limits to sync all books or reads.
 
-Each sync fetches the selected history and updates records by Hardcover ID.
-Schedule syncs to keep the local data current. If authentication fails, refresh
-the token in the vault.
+Each sync fetches the selected history and updates records by Hardcover ID. A
+complete `sync_books` or `sync_reads` (no status or count cap) also removes
+local books and reads that are no longer on the shelf. Schedule syncs to keep
+the local data current. If authentication fails, refresh the token in the vault.
 
 ## Inspect data
 

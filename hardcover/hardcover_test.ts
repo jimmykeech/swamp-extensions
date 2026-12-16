@@ -54,8 +54,14 @@ const USER_BOOK = {
     slug: "dune",
     image: { url: "https://assets.hardcover.app/dune.jpg" },
     contributions: [
-      { author: { name: "Frank Herbert" } },
-      { author: { name: "Frank Herbert" } },
+      {
+        author: { name: "Frank Herbert" },
+        contributor_role: { slug: "author" },
+      },
+      {
+        author: { name: "Frank Herbert" },
+        contributor_role: { slug: "author" },
+      },
     ],
   },
 };
@@ -99,6 +105,34 @@ async function withFetch(
   } finally {
     globalThis.fetch = original;
   }
+}
+
+/** Context that can list stored rows and record `deleteResource` calls. */
+function contextWithStored(
+  stored: Array<{ name: string; specName: string }>,
+) {
+  const base = createModelTestContext({ globalArgs: GLOBAL });
+  const deleted: string[] = [];
+  const context = {
+    ...base.context,
+    modelType: "@jamesakeech/hardcover",
+    modelId: "hardcover-test",
+    deleteResource: (name: string) => {
+      deleted.push(name);
+      return Promise.resolve();
+    },
+    dataRepository: {
+      findAllForModel: () =>
+        Promise.resolve(
+          stored.map((row) => ({
+            name: row.name,
+            tags: { specName: row.specName },
+            lifecycle: "active",
+          })),
+        ),
+    },
+  };
+  return { context, deleted, getWrittenResources: base.getWrittenResources };
 }
 
 /** Default router: `me`, one page of user_books, one page of user_book_reads. */
@@ -163,6 +197,74 @@ Deno.test("sync_reads: maps a reading session keyed by id", async () => {
   assertEquals(written[0].data.progress, 1);
   assertEquals(written[0].data.title, "Dune");
   assertEquals(written[0].data.bookId, 555);
+});
+
+Deno.test("sync_books: authors exclude non-author contributions", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const mixed = {
+    ...USER_BOOK,
+    book: {
+      ...USER_BOOK.book,
+      contributions: [
+        {
+          author: { name: "Frank Herbert" },
+          contributor_role: { slug: "author" },
+        },
+        {
+          author: { name: "John Schoenherr" },
+          contributor_role: { slug: "illustrator" },
+        },
+        {
+          author: { name: "Scott Brick" },
+          contributor_role: { slug: "narrator" },
+        },
+        {
+          author: { name: "Michel Demuth" },
+          contributor_role: { slug: "translator" },
+        },
+      ],
+    },
+  };
+  await withFetch((body) => {
+    if (body.includes("user_books")) {
+      return { body: { data: { user_books: [mixed] } } };
+    }
+    return { body: { data: { me: [ME] } } };
+  }, async () => {
+    await methods.sync_books.execute({}, context);
+  });
+  const written = getWrittenResources();
+  assertEquals(written.length, 1);
+  assertEquals(written[0].data.authors, ["Frank Herbert"]);
+});
+
+Deno.test("sync_books: deletes a stored book absent from this response, not after a failed fetch", async () => {
+  const stored = [
+    { name: "ub-9999", specName: "book" },
+    { name: "ub-1001", specName: "book" },
+  ];
+  const success = contextWithStored(stored);
+  await withFetch(route, async () => {
+    await methods.sync_books.execute({}, success.context);
+  });
+  assertEquals(success.deleted, ["ub-9999"]);
+
+  const failed = contextWithStored(stored);
+  await withFetch((body) => {
+    if (body.includes("user_books")) {
+      return { status: 500, body: "upstream failed" };
+    }
+    return { body: { data: { me: [ME] } } };
+  }, async () => {
+    await assertRejects(
+      () => methods.sync_books.execute({}, failed.context),
+      Error,
+      "HTTP 500",
+    );
+  });
+  assertEquals(failed.deleted, []);
 });
 
 Deno.test("sync_books: maxBooks stops early", async () => {

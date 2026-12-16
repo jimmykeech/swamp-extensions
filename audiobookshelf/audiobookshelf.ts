@@ -67,6 +67,7 @@ const ItemSchema = z.object({
   addedAt: z.iso.datetime().nullable(),
   updatedAt: z.iso.datetime().nullable(),
   fetchedAt: z.iso.datetime(),
+  truncated: z.boolean(),
 });
 
 /** One media progress record for the API key's user (factory: one per item/episode). */
@@ -121,6 +122,7 @@ const StatsSchema = z.object({
   todaySeconds: z.number(),
   days: z.array(DailyListeningSchema),
   topItems: z.array(TopItemSchema),
+  truncated: z.boolean(),
   fetchedAt: z.iso.datetime(),
 });
 
@@ -274,6 +276,7 @@ type RawListeningSession = {
     deviceType?: string;
     osName?: string;
     browserName?: string;
+    browserVersion?: string;
     clientName?: string;
   };
 };
@@ -286,24 +289,97 @@ type RawListeningStats = {
   items?: Record<string, { timeListening?: number }>;
 };
 
-/** Fetch and normalize every item in one library. */
+/** Stop paging a library after this many extra pages (plus the first). */
+const ITEMS_MAX_PAGES = 500;
+
+/** Page size used after the first response when the server reports a remainder. */
+const ITEMS_PAGE_SIZE = 100;
+
+/** One page of `GET /api/libraries/{id}/items` (full, not minified). */
+type RawItemsPage = {
+  results?: RawLibraryItem[];
+  total?: number;
+};
+
+/**
+ * Fetch every item in one library with full metadata (no `minified=1`).
+ * Pages while `total` exceeds the results collected so far.
+ */
 async function listLibraryItems(
   ctx: ExecContext,
   libraryId: string,
-): Promise<RawLibraryItem[]> {
+): Promise<{ items: RawLibraryItem[]; truncated: boolean }> {
   const { baseUrl, apiKey } = ctx.globalArgs;
-  const res = await absGet<{ results?: RawLibraryItem[] }>(
+  const encoded = encodeURIComponent(libraryId);
+  const first = await absGet<RawItemsPage>(
     baseUrl,
     apiKey,
-    `/api/libraries/${encodeURIComponent(libraryId)}/items?minified=1`,
+    `/api/libraries/${encoded}/items`,
   );
-  return res.results ?? [];
+  const items = [...(first.results ?? [])];
+  const total = typeof first.total === "number" ? first.total : items.length;
+  if (items.length >= total) {
+    return { items, truncated: false };
+  }
+
+  const pageSize = items.length > 0 ? items.length : ITEMS_PAGE_SIZE;
+  for (let page = 1; page < ITEMS_MAX_PAGES; page++) {
+    const res = await absGet<RawItemsPage>(
+      baseUrl,
+      apiKey,
+      `/api/libraries/${encoded}/items?limit=${pageSize}&page=${page}`,
+    );
+    const pageItems = res.results ?? [];
+    if (pageItems.length === 0) {
+      return { items, truncated: items.length < total };
+    }
+    items.push(...pageItems);
+    if (items.length >= total) {
+      return { items, truncated: false };
+    }
+  }
+  return { items, truncated: items.length < total };
 }
 
 /** Model definition for monitoring an Audiobookshelf server. */
 export const model = {
   type: "@jamesakeech/audiobookshelf",
-  version: "2026.07.13.1",
+  version: "2026.12.16.6",
+  upgrades: [
+    {
+      toVersion: "2026.12.16.1",
+      description: "Library items are read with full metadata",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.2",
+      description: "an items run fails when any library cannot be read",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.3",
+      description: "listening-session device includes the browser name",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.4",
+      description:
+        "listening stats record whether the top-10 item list was cut",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.5",
+      description:
+        "The README stores the API key from a shell variable and a vault expression. Global arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.6",
+      description:
+        "The manifest declares license MIT. Global arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   resources: {
     "library": {
@@ -399,11 +475,12 @@ export const model = {
         const failedLibraries: string[] = [];
         for (const lib of libraries) {
           const libraryId = lib.id ?? "";
-          // One unreachable library must not discard items already recorded
-          // for the others — skip it and keep going.
+          // Keep writing items from libraries that succeed, then throw if
+          // any library failed so a partial fetch never returns success.
           let items: RawLibraryItem[];
+          let truncated: boolean;
           try {
-            items = await listLibraryItems(ctx, libraryId);
+            ({ items, truncated } = await listLibraryItems(ctx, libraryId));
           } catch (e) {
             failedLibraries.push(libraryId);
             ctx.logger?.warning?.(
@@ -451,15 +528,14 @@ export const model = {
               addedAt: toIso(it.addedAt),
               updatedAt: toIso(it.updatedAt),
               fetchedAt,
+              truncated,
             };
             handles.push(await ctx.writeResource("item", id, record));
           }
         }
-        if (
-          libraries.length > 0 && failedLibraries.length === libraries.length
-        ) {
+        if (failedLibraries.length > 0) {
           throw new Error(
-            `Failed to fetch items from all ${libraries.length} librar(y/ies): ${
+            `Failed to fetch items from librar(y/ies): ${
               failedLibraries.join(", ")
             }`,
           );
@@ -546,9 +622,14 @@ export const model = {
         const handles: DataHandle[] = [];
         for (const s of sessions) {
           const id = s.id ?? "";
+          const browser = s.deviceInfo
+            ? [s.deviceInfo.browserName, s.deviceInfo.browserVersion]
+              .filter(Boolean).join(" ")
+            : "";
           const device = s.deviceInfo
             ? [
               s.deviceInfo.clientName,
+              browser,
               s.deviceInfo.deviceType,
               s.deviceInfo.osName,
             ]
@@ -585,7 +666,7 @@ export const model = {
     },
     stats: {
       description:
-        "Capture aggregate listening statistics (total time, daily breakdown, top items) for the API key's user",
+        "Capture aggregate listening statistics (total time, daily breakdown, top 10 items) for the API key's user; truncated means more items existed",
       arguments: z.object({}),
       execute: async (
         _args: Record<string, never>,
@@ -602,15 +683,17 @@ export const model = {
         const days = Object.entries(raw.days ?? {})
           .map(([date, seconds]) => ({ date, seconds }))
           .sort((a, b) => a.date.localeCompare(b.date));
-        const topItems = Object.entries(raw.items ?? {})
+        const sortedItems = Object.entries(raw.items ?? {})
           .map(([itemId, v]) => ({ itemId, seconds: v.timeListening ?? 0 }))
-          .sort((a, b) => b.seconds - a.seconds)
-          .slice(0, 10);
+          .sort((a, b) => b.seconds - a.seconds);
+        const truncated = sortedItems.length > 10;
+        const topItems = sortedItems.slice(0, 10);
         const record: z.infer<typeof StatsSchema> = {
           totalTimeSeconds: raw.totalTime ?? 0,
           todaySeconds: raw.today ?? 0,
           days,
           topItems,
+          truncated,
           fetchedAt,
         };
         const handle = await ctx.writeResource("stats", "current", record);

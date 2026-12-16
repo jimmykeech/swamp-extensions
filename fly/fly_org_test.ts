@@ -5,7 +5,7 @@
  * @module
  */
 import { createModelTestContext } from "@swamp-club/swamp-testing";
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertRejects } from "@std/assert";
 import { model } from "./fly_org.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -13,6 +13,36 @@ const methods = model.methods as any;
 
 const BASE = "https://fly.test/v1";
 const GLOBAL = { orgSlug: "personal", apiToken: "tok", apiBaseUrl: BASE };
+
+/** Seed stored instances and capture deletes. swamp-testing has neither. */
+function withStored(
+  stored: Array<{ spec: string; name: string }>,
+) {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+    storedResources: Object.fromEntries(
+      stored.map((s) => [s.name, { id: s.name }]),
+    ),
+  });
+  const deleted: string[] = [];
+  return {
+    context: {
+      ...context,
+      deleteResource: (name: string) => {
+        deleted.push(name);
+        return Promise.resolve();
+      },
+      readModelData: (_model: string, spec?: string) =>
+        Promise.resolve(
+          stored
+            .filter((s) => spec == null || s.spec === spec)
+            .map((s) => ({ name: s.name })),
+        ),
+    },
+    getWrittenResources,
+    getDeletedResources: () => deleted,
+  };
+}
 
 type RouteResult = { status?: number; body?: unknown };
 
@@ -134,4 +164,67 @@ Deno.test("apps: empty org writes nothing", async () => {
     await methods.apps.execute({}, context);
   });
   assertEquals(getWrittenResources().length, 0);
+});
+
+Deno.test("apps: deletes a stored app absent from this list", async () => {
+  const { context, getWrittenResources, getDeletedResources } = withStored([
+    { spec: "app", name: "app-app-a" },
+    { spec: "app", name: "app-gone" },
+  ]);
+  await withFetch(() => ({ body: APPS }), async () => {
+    await methods.apps.execute({}, context);
+  });
+  assertEquals(
+    getWrittenResources().map((w) => w.name),
+    ["app-app-a", "app-app-b"],
+  );
+  assertEquals(getDeletedResources(), ["app-gone"]);
+});
+
+Deno.test("apps: failed list does not delete stored apps", async () => {
+  const { context, getWrittenResources, getDeletedResources } = withStored([
+    { spec: "app", name: "app-gone" },
+  ]);
+  await withFetch(() => ({ status: 500, body: "boom" }), async () => {
+    await assertRejects(
+      () => methods.apps.execute({}, context),
+      Error,
+      "HTTP 500",
+    );
+  });
+  assertEquals(getWrittenResources().length, 0);
+  assertEquals(getDeletedResources(), []);
+});
+
+Deno.test("status: deletes a stored appStatus absent from this list", async () => {
+  const { context, getWrittenResources, getDeletedResources } = withStored([
+    { spec: "appStatus", name: "status-app-a" },
+    { spec: "appStatus", name: "status-gone" },
+  ]);
+  await withFetch((url) => {
+    if (url.includes("org_slug")) return { body: APPS };
+    return { body: [] };
+  }, async () => {
+    await methods.status.execute({}, context);
+  });
+  assertEquals(
+    getWrittenResources().map((w) => w.name),
+    ["status-app-a", "status-app-b"],
+  );
+  assertEquals(getDeletedResources(), ["status-gone"]);
+});
+
+Deno.test("status: failed app list does not delete stored appStatus", async () => {
+  const { context, getWrittenResources, getDeletedResources } = withStored([
+    { spec: "appStatus", name: "status-gone" },
+  ]);
+  await withFetch(() => ({ status: 500, body: "boom" }), async () => {
+    await assertRejects(
+      () => methods.status.execute({}, context),
+      Error,
+      "HTTP 500",
+    );
+  });
+  assertEquals(getWrittenResources().length, 0);
+  assertEquals(getDeletedResources(), []);
 });

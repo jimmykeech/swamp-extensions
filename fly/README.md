@@ -18,15 +18,15 @@ and write access for snapshot creation.
 
 ```sh
 swamp vault create local_encryption fly
-swamp vault put fly FLY_API_TOKEN="<your-api-token>"
+swamp vault put fly FLY_API_TOKEN -- "$FLY_API_TOKEN"
 
 swamp model create @jamesakeech/fly/org fly-org \
   --global-arg orgSlug=personal \
-  --global-arg "apiToken=\${{ vault.get('fly', 'FLY_API_TOKEN') }}"
+  --global-arg "apiToken=${{ vault.get('fly', 'FLY_API_TOKEN') }}"
 
 swamp model create @jamesakeech/fly/app fly-app \
   --global-arg appName=my-app \
-  --global-arg "apiToken=\${{ vault.get('fly', 'FLY_API_TOKEN') }}"
+  --global-arg "apiToken=${{ vault.get('fly', 'FLY_API_TOKEN') }}"
 
 swamp model method run fly-org status
 swamp model method run fly-app volumes
@@ -43,7 +43,9 @@ The org model requires `orgSlug` and `apiToken`. The app model requires
 | `status` | Per-app machine counts, running and unhealthy counts, and images.     |
 
 `status` records an inaccessible app as `reachable: false` with its error and
-continues with the other apps.
+continues with the other apps. After a complete app list, `apps` and `status`
+remove previously stored apps that are gone. A failed list leaves stored records
+in place.
 
 ## App methods: `@jamesakeech/fly/app`
 
@@ -58,6 +60,9 @@ continues with the other apps.
 ```sh
 swamp model method run fly-app snapshot
 ```
+
+After a complete list, `volumes`, `snapshots`, and `events` remove previously
+stored records that are gone. A failed fetch leaves stored records in place.
 
 `snapshot` does not delete existing snapshots. Its `volumes-present` check has
 the `live` label; skip it with `--skip-check-label live`. If some snapshot

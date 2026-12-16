@@ -118,6 +118,8 @@ export interface SshTarget {
 
 export interface PackageRef {
   name: string;
+  /** Upstream pname immediately before the version, when it differs from `name`. */
+  pname?: string;
   installedVersion: string;
   queriedVersion: string;
 }
@@ -174,7 +176,7 @@ export interface ScanContext {
 
 export const GlobalArgs = z.object({
   host: z.string().default(""),
-  sshUser: z.string().default("jimmykeech"),
+  sshUser: z.string().default(""),
   port: z.number().int().min(1).max(65535).default(22),
   identityFile: z.string().default(""),
 });
@@ -236,7 +238,8 @@ export function identityAllowed(path: string): boolean {
 export function targetErrors(target: SshTarget): string[] {
   const errors: string[] = [];
   if (!target.host) errors.push("host is required");
-  else if (!sshTargetAllowed(target.sshUser, target.host)) {
+  if (!target.sshUser) errors.push("set sshUser");
+  else if (target.host && !sshTargetAllowed(target.sshUser, target.host)) {
     errors.push("SSH target is not a host name");
   }
   if (!identityAllowed(target.identityFile)) {
@@ -258,7 +261,7 @@ export function sshCommandArgs(target: SshTarget): string[] {
     "-o",
     "ConnectTimeout=8",
     "-o",
-    "StrictHostKeyChecking=accept-new",
+    "StrictHostKeyChecking=yes",
     "-p",
     String(target.port),
   ];
@@ -276,14 +279,14 @@ export function normalizeVersion(version: string): string {
 
 export function versionInRange(version: string, range: string): boolean {
   const text = range.trim();
-  if (!text) return true;
+  if (!text) return false;
   const parts = text.split(",").map((part) => part.trim()).filter((part) =>
     part.length > 0
   );
-  if (parts.length === 0) return true;
+  if (parts.length === 0) return false;
   for (const part of parts) {
     const match = part.match(/^(<=|>=|<|>|=|==)\s*([0-9][0-9A-Za-z.+_-]*)$/);
-    if (!match) return true;
+    if (!match) return false;
     const operator = match[1] === "==" ? "=" : match[1];
     const compared = compareVersions(version, match[2]);
     if (operator === "=" && compared !== 0) return false;
@@ -297,7 +300,7 @@ export function versionInRange(version: string, range: string): boolean {
 
 export function parseStorePath(
   path: string,
-): { name: string; installedVersion: string } | null {
+): { name: string; pname?: string; installedVersion: string } | null {
   const match = path.match(/^\/nix\/store\/[a-z0-9]{32}-(.+)$/);
   if (!match) return null;
   const raw = stripOutput(match[1]);
@@ -314,13 +317,17 @@ export function parseStorePath(
     }
   }
   if (versionStart < 0) return null;
-  const name = bits.slice(0, versionStart).join("-");
+  const nameBits = bits.slice(0, versionStart);
+  const name = nameBits.join("-");
+  const pname = nameBits[nameBits.length - 1];
   const installedVersion = bits.slice(versionStart).join("-");
   if (
     !packageNameAccepted(name) ||
     !/^\d[A-Za-z0-9.+_-]{0,79}$/.test(installedVersion)
   ) return null;
-  return { name, installedVersion };
+  return pname && pname !== name && packageNameAccepted(pname)
+    ? { name, pname, installedVersion }
+    : { name, installedVersion };
 }
 
 export function collectPackages(paths: string[]): PackageRef[] {
@@ -335,6 +342,7 @@ export function collectPackages(paths: string[]): PackageRef[] {
     seen.add(key);
     packages.push({
       name: parsed.name,
+      ...(parsed.pname ? { pname: parsed.pname } : {}),
       installedVersion: parsed.installedVersion,
       queriedVersion,
     });
@@ -460,24 +468,6 @@ export function findingsFromGithub(
     const url = advisoryUrl(id, advisory.html_url);
     const aliases = aliasList(advisory.cve_id ? [advisory.cve_id] : [], id);
     const vulnerabilities = array(advisory.vulnerabilities);
-    if (vulnerabilities.length === 0) {
-      const text = `${summary} ${clean(advisory.description, 2000)}`;
-      for (const pkg of packages) {
-        if (!proseMatch(text, pkg.name, source)) continue;
-        findings.push(finding({
-          id,
-          aliases,
-          pkg,
-          severity,
-          confidence: source === "nix" ? "nix-advisory" : "nixpkgs-advisory",
-          ecosystem: source === "nix" ? "NixOS/nix" : "NixOS/nixpkgs",
-          summary,
-          url,
-          fixedIn: "",
-        }));
-      }
-      continue;
-    }
     for (const pkg of packages) {
       const match = vulnerabilities.find((entry) =>
         vulnerabilityMatches(entry, pkg)
@@ -736,7 +726,8 @@ async function readVmInventory(
   );
 }
 
-async function queryOsv(
+/** POST /v1/querybatch, then GET /v1/vulns/{id} so range checks see full documents. */
+export async function queryOsv(
   queries: OsvQuery[],
   signal: AbortSignal,
 ): Promise<FeedResult<Array<unknown | undefined>>> {
@@ -760,7 +751,7 @@ async function queryOsv(
       slots[offset + index] = results[index];
     }
   }
-  return { value: slots, errors };
+  return { value: await hydrateOsvSlots(slots, errors, signal), errors };
 }
 
 async function postOsv(
@@ -790,6 +781,68 @@ async function postOsv(
   });
   if (!response.ok) throw new Error(`OSV returned ${response.status}`);
   return await response.json();
+}
+
+async function hydrateOsvSlots(
+  slots: Array<unknown | undefined>,
+  errors: string[],
+  signal: AbortSignal,
+): Promise<Array<unknown | undefined>> {
+  const documents = new Map<string, Record<string, unknown>>();
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const slot of slots) {
+    const body = record(slot);
+    for (const vuln of body ? array(body.vulns) : []) {
+      const id = clean(record(vuln)?.id, 64);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  await Promise.all(ids.map(async (id) => {
+    if (!osvIdAccepted(id)) {
+      errors.push(`OSV returned an invalid vulnerability id ${id}`);
+      return;
+    }
+    try {
+      const payload = await getOsvVuln(id, signal);
+      const body = record(payload);
+      if (!body) {
+        errors.push(`OSV hydration failed for ${id}`);
+        return;
+      }
+      documents.set(id, body);
+    } catch (error) {
+      errors.push(cleanError(error, `OSV hydration failed for ${id}`));
+    }
+  }));
+  return slots.map((slot) => {
+    const body = record(slot);
+    if (!body) return slot;
+    return {
+      ...body,
+      vulns: array(body.vulns).map((vuln) => {
+        const id = clean(record(vuln)?.id, 64);
+        return documents.get(id) ?? vuln;
+      }),
+    };
+  });
+}
+
+async function getOsvVuln(id: string, signal: AbortSignal): Promise<unknown> {
+  const response = await fetch(`https://api.osv.dev/v1/vulns/${id}`, {
+    headers: { accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`OSV returned ${response.status} for ${id}`);
+  }
+  return await response.json();
+}
+
+function osvIdAccepted(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(id);
 }
 
 async function githubAdvisories(
@@ -861,9 +914,10 @@ function findingFromOsv(
   vuln: Record<string, unknown>,
 ): FindingRecord | null {
   const id = clean(vuln.id, 64);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(id)) return null;
+  if (!osvIdAccepted(id)) return null;
   const affected = matchingAffected(vuln, query);
   if (!affected) return null;
+  if (query.installedVersion !== query.queriedVersion) return null;
   const ecosystem = clean(record(affected.package)?.ecosystem, 64);
   return finding({
     id,
@@ -882,10 +936,9 @@ function matchingAffected(
   vuln: Record<string, unknown>,
   query: OsvQuery,
 ): Record<string, unknown> | null {
-  const names = new Set([
-    query.matchName.toLowerCase(),
-    query.name.toLowerCase(),
-  ]);
+  const names = new Set(
+    [query.matchName, ...packageNames(query)].map((name) => name.toLowerCase()),
+  );
   for (const entry of array(vuln.affected)) {
     const body = record(entry);
     const name = clean(record(body?.package)?.name, 80).toLowerCase();
@@ -896,22 +949,19 @@ function matchingAffected(
 
 function vulnerabilityMatches(entry: unknown, pkg: PackageRef): boolean {
   const body = record(entry);
-  const name = clean(record(body?.package)?.name, 80);
-  if (!body || name.toLowerCase() !== pkg.name.toLowerCase()) return false;
+  const name = clean(record(body?.package)?.name, 80).toLowerCase();
+  const names = new Set(packageNames(pkg).map((item) => item.toLowerCase()));
+  if (!body || !names.has(name)) return false;
   return versionInRange(
     pkg.queriedVersion,
     clean(body.vulnerable_version_range, 200),
   );
 }
 
-function proseMatch(
-  text: string,
-  name: string,
-  source: "nixpkgs" | "nix",
-): boolean {
-  if (name.length < 4 && !(source === "nix" && name === "nix")) return false;
-  const words = text.toLowerCase().split(/[^a-z0-9.+_-]+/);
-  return words.includes(name.toLowerCase());
+function packageNames(pkg: PackageRef): string[] {
+  return pkg.pname && pkg.pname !== pkg.name
+    ? [pkg.name, pkg.pname]
+    : [pkg.name];
 }
 
 function finding(input: {
@@ -1108,7 +1158,7 @@ function packageNameAccepted(name: string): boolean {
     /^[A-Za-z][A-Za-z0-9.+_-]*$/.test(name);
 }
 
-function compareVersions(left: string, right: string): number {
+export function compareVersions(left: string, right: string): number {
   const leftTokens = versionTokens(left);
   const rightTokens = versionTokens(right);
   const length = Math.max(leftTokens.length, rightTokens.length);
@@ -1120,6 +1170,8 @@ function compareVersions(left: string, right: string): number {
     if (aNumber && bNumber) {
       const diff = Number(a) - Number(b);
       if (diff !== 0) return diff < 0 ? -1 : 1;
+    } else if (aNumber !== bNumber) {
+      return aNumber ? 1 : -1;
     } else if (a !== b) {
       return a < b ? -1 : 1;
     }

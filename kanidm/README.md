@@ -21,20 +21,26 @@ globalArguments:
 Call `ensure_group` before `ensure_oauth2_client`. The OAuth2 method accepts
 redirect URIs, group scope mappings, and the public origin. Its secret can then
 be passed to the OpenBao extension method through Swamp data expressions.
+`groups_name` is requested by OpenBao and must be on the Kanidm client's
+`scopes`.
 
-```yaml
-type: '@evrardjp/openbao-configurator'
-methods:
-  configure_kanidm_oidc:
-    discoveryUrl: https://auth.example.com/oauth2/openid/openbao
-    clientId: openbao
-    clientSecret: '${{ data.latest("kanidm-openbao", "oauth2Credential").attributes.clientSecret }}'
+Run `configure_kanidm_oidc` against an OpenBao model. The method requires
+`token`, `discoveryUrl`, `clientId`, `clientSecret`, and at least one
+`redirectUris` value. Named `policies` must already exist; this method does
+not create them.
+
+```sh
+swamp model method run openbao configure_kanidm_oidc \
+  --input 'token=${{ vault.get("default", "openbao-token") }}' \
+  --input discoveryUrl=https://auth.example.com/oauth2/openid/openbao \
+  --input clientId=openbao \
+  --input 'clientSecret=${{ data.latest("kanidm-openbao", "oauth2Credential").attributes.clientSecret }}' \
+  --input 'redirectUris=["https://example.com/ui/vault/auth/oidc/oidc/callback"]'
 ```
 
 The OpenBao extension method configures the OIDC auth mount, discovery client,
-role, callback URIs, group claim, and policy names. Supply its OpenBao token
-from a Swamp vault. Review the arguments and policy assignments before running
-against a live instance.
+role, callback URIs, group claim, and policy names. Review the arguments and
+policy assignments before running against a live instance.
 
 The API requests are implemented here. No Kanidm or OpenBao CLI wrapper is
 used. Validate this extension with `swamp extension fmt kanidm/manifest.yaml

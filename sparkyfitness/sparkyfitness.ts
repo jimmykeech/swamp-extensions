@@ -42,6 +42,7 @@ import {
   LogWaterArgs,
   resourceName,
   SearchArgs,
+  searchPageTruncated,
   SearchReceipt,
   type SearchReceiptRecord,
   waterBody,
@@ -332,13 +333,15 @@ async function searchCatalog<T extends { id: string }>(
     return record ? [record] : [];
   });
   const kept = matches.slice(0, limit);
+  const sentLimit = kind === "food" ? limit : undefined;
   const receipt = SearchReceipt.parse({
     kind,
     query,
     fetchedAt: new Date().toISOString(),
     count: kept.length,
     returned: rows.length,
-    truncated: matches.length > kept.length,
+    truncated: matches.length > kept.length ||
+      searchPageTruncated(rows.length, limit, sentLimit, response.body),
     ids: kept.map((item) => item.id),
   });
   const handles = [
@@ -431,7 +434,17 @@ async function deleteExerciseEntry(
 /** Model for the signed-in user's SparkyFitness diary. */
 export const model = {
   type: "@jamesakeech/sparkyfitness",
-  version: "2026.12.08.1",
+  version: "2026.12.16.2",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description: "A full food-search page is marked truncated",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "The live API check runs only before diary writes; global arguments are unchanged",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgs,
   resources: {
     foodEntry: {
@@ -479,6 +492,7 @@ export const model = {
     "api-ready": {
       description: "SparkyFitness answers /api/health and accepts the API key",
       labels: ["live"],
+      appliesTo: ["logFood", "logExercise", "logWater", "logCheckIn"],
       execute: async (context: CheckContext) => {
         const failure = await sparkyProbe(
           targetOf(context.globalArgs, context.signal),

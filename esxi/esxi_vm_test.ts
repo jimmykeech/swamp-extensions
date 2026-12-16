@@ -9,9 +9,10 @@
  * @module
  */
 
-import { assertEquals } from "jsr:@std/assert@1";
+import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import {
   buildScript,
+  isSafeVmxPathName,
   parseAutostart,
   parseDuAll,
   parseEsxcliXml,
@@ -38,8 +39,12 @@ import {
   extractResourceAllocation,
   resolveDiskPath,
 } from "./_lib/esxi/assemble.ts";
-import { buildArgv, buildEnv } from "./_lib/esxi/ssh.ts";
-import { TransportSchema, VmSchema } from "./_lib/esxi/schemas.ts";
+import { buildArgv, buildEnv, resetSeams, setCommandExecutor } from "./_lib/esxi/ssh.ts";
+import { HostSchema, TransportSchema, VmSchema } from "./_lib/esxi/schemas.ts";
+import { model } from "./esxi_vm.ts";
+
+// deno-lint-ignore no-explicit-any
+const inventory = (model.methods as any).inventory;
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -712,6 +717,30 @@ Deno.test("assembleVm degrades gracefully when the vmx could not be read", () =>
   assertEquals(vm.warnings.some((w) => w.includes("vmx")), true);
 });
 
+Deno.test("assembleVm leaves firmware and vCPUs unset for an empty vmx", () => {
+  const sections = new Map<string, string>([
+    ["vm.9.summary", SUMMARY],
+    ["vm.9.vmxpath", "/vmfs/volumes/datastore1/web01/web01.vmx"],
+    ["vm.9.vmx", ""],
+  ]);
+  const vm = VmSchema.parse(
+    assembleVm(9, sections, new Set(), "2026-07-31T12:00:00Z"),
+  );
+  // A failed `cat` must not look like a 1-vCPU BIOS guest in host totals.
+  assertEquals(vm.firmware, undefined);
+  assertEquals(vm.secureBoot, undefined);
+  assertEquals(vm.numVcpus, undefined);
+  assertEquals(vm.rawVmx, {});
+  assertEquals(
+    vm.warnings.some((w) =>
+      w.includes("vmx could not be located or read — hardware detail is incomplete")
+    ),
+    true,
+  );
+  const host = assembleHost(new Map(), [vm], "2026-07-31T12:00:00Z");
+  assertEquals(host.totalVcpus, 0);
+});
+
 Deno.test("assembleHost reads spaced esxcli keys and totals the guests", () => {
   const sections = new Map<string, string>([
     ["host.hostname", "esxi01.example.com"],
@@ -795,10 +824,11 @@ Deno.test("assembleHost reads spaced esxcli keys and totals the guests", () => {
   assertEquals(host.cpuCores, 12);
   assertEquals(host.memoryBytes, 137303654400);
   assertEquals(host.cpuModel, "Intel(R) Xeon(R) CPU E5-2620 0");
-  assertEquals(host.datastores[0].name, "datastore1");
-  assertEquals(host.physicalNics[0].macAddress, "aa:bb:cc:dd:ee:ff");
-  assertEquals(host.physicalNics[0].linkStatus, "Up");
+  assertEquals(host.datastores?.[0]?.name, "datastore1");
+  assertEquals(host.physicalNics?.[0]?.macAddress, "aa:bb:cc:dd:ee:ff");
+  assertEquals(host.physicalNics?.[0]?.linkStatus, "Up");
   assertEquals(host.portGroups, ["VM Network", "Management Network"]);
+  assertEquals(host.esxcliDiagnostics, []);
   assertEquals(host.vmCount, 1);
   assertEquals(host.poweredOnCount, 1);
   assertEquals(host.totalVcpus, 2);
@@ -808,8 +838,51 @@ Deno.test("assembleHost reads spaced esxcli keys and totals the guests", () => {
 Deno.test("assembleHost tolerates a host where every esxcli call failed", () => {
   const host = assembleHost(new Map(), [], "2026-07-31T12:00:00Z");
   assertEquals(host.hostname, "unknown");
-  assertEquals(host.datastores, []);
+  assertEquals(host.datastores, null);
+  assertEquals(host.portGroups, null);
+  assertEquals(host.physicalNics, null);
   assertEquals(host.vmCount, 0);
+  assertEquals(host.esxcliDiagnostics.some((p) => p.includes("no output")), true);
+});
+
+Deno.test("assembleHost records a failed esxcli section instead of an empty list", () => {
+  const sections = new Map<string, string>([
+    ["host.hostname", "esxi01.example.com"],
+    ["host.filesystems", "Unable to find requested formatter: json"],
+    ["host.portgroups", xml([])],
+    ["host.nics", ""],
+    [
+      "vm.3.summary",
+      SUMMARY,
+    ],
+  ]);
+  const vm = assembleVm(3, sections, new Set(), "2026-07-31T12:00:00Z");
+  const host = HostSchema.parse(
+    assembleHost(sections, [vm], "2026-07-31T12:00:00Z"),
+  );
+
+  // Failed sections are not stored as complete empty inventories.
+  assertEquals(host.datastores, null);
+  assertEquals(host.physicalNics, null);
+  // A genuinely empty successful section stays `[]`.
+  assertEquals(host.portGroups, []);
+  assertEquals(
+    host.esxcliDiagnostics.some((p) =>
+      p.includes("Unable to find requested formatter")
+    ),
+    true,
+  );
+  assertEquals(
+    host.esxcliDiagnostics.some((p) => p.includes("host.nics: no output")),
+    true,
+  );
+  assertEquals(
+    host.esxcliDiagnostics.some((p) => p.includes("host.portgroups")),
+    false,
+  );
+  // One failed esxcli section does not drop the collected VM list.
+  assertEquals(host.vmCount, 1);
+  assertEquals(host.hostname, "esxi01.example.com");
 });
 
 Deno.test("parseEsxcliXml types values by element and decodes entities", () => {
@@ -886,3 +959,147 @@ Deno.test("buildScript never cats raw disk data files", () => {
   // Disk detail is genuinely optional, not always-on.
   assertEquals(buildScript(false).includes("du -ak"), false);
 });
+
+Deno.test("isSafeVmxPathName accepts ordinary paths and rejects shell metacharacters", () => {
+  assertEquals(isSafeVmxPathName("[datastore] folder/vm.vmx"), true);
+  assertEquals(isSafeVmxPathName("[data store] folder/vm.vmx"), true);
+  assertEquals(
+    isSafeVmxPathName("[datastore] folder/$(reboot)/vm.vmx"),
+    false,
+  );
+  assertEquals(isSafeVmxPathName('[datastore] folder/"vm.vmx'), false);
+});
+
+Deno.test("buildScript cats a VMX only after ds and rel pass okpart", () => {
+  const script = buildScript(false);
+  const okpartAt = script.indexOf("okpart");
+  const absAt = script.indexOf('abs="/vmfs/volumes/$ds/$rel"');
+  const catAt = script.indexOf('cat "$abs"');
+  assertEquals(okpartAt >= 0, true);
+  assertEquals(absAt > okpartAt, true);
+  assertEquals(catAt > absAt, true);
+});
+
+// ---------------------------------------------------------------------------
+// inventory write / drop
+// ---------------------------------------------------------------------------
+
+const DB_SUMMARY = SUMMARY.replace('name = "web01"', 'name = "db01"');
+
+function inventoryStdout(): string {
+  return `${SECTION} host.hostname\nesxi01\n` +
+    `${SECTION} vm.3.summary\n${SUMMARY}\n` +
+    `${SECTION} vm.7.summary\n${DB_SUMMARY}\n`;
+}
+
+function inventoryContext(
+  stored: Array<{ name: string; specName: string }>,
+) {
+  const written: Array<{ specName: string; name: string }> = [];
+  const deleted: string[] = [];
+  const context = {
+    globalArgs: {
+      name: "esxi01",
+      transport: {
+        host: "esxi01",
+        user: "root",
+        port: 22,
+        auth: { kind: "key" as const },
+        connectTimeoutSec: 15,
+        sshBinary: "ssh",
+      },
+      collectTimeoutSec: 300,
+    },
+    writeResource: (
+      specName: string,
+      instanceName: string,
+      _data: unknown,
+    ) => {
+      written.push({ specName, name: instanceName });
+      return Promise.resolve({
+        name: instanceName,
+        specName,
+        kind: "resource",
+        dataId: instanceName,
+        version: 1,
+      });
+    },
+    deleteResource: (instanceName: string) => {
+      deleted.push(instanceName);
+      return Promise.resolve();
+    },
+    modelType: "@jamesakeech/esxi/vm",
+    modelId: "esxi01",
+    dataRepository: {
+      findAllForModel: () =>
+        Promise.resolve(
+          stored.map((row) => ({
+            name: row.name,
+            tags: { specName: row.specName },
+          })),
+        ),
+    },
+    logger: {
+      info: () => {},
+      warning: () => {},
+    },
+  };
+  return { context, written, deleted };
+}
+
+Deno.test(
+  "inventory writes every guest, drops a stored vm that is gone, and does not delete after a thrown collection",
+  async () => {
+    const stored = [
+      { name: "vm-9-gone", specName: "vm" },
+      { name: "vm-3-web01", specName: "vm" },
+      { name: "host", specName: "host" },
+    ];
+    const success = inventoryContext(stored);
+    setCommandExecutor(() =>
+      Promise.resolve({ code: 0, stdout: inventoryStdout(), stderr: "" })
+    );
+    try {
+      await inventory.execute(
+        { vmNames: ["web01"], includeDiskDetail: false },
+        success.context,
+      );
+    } finally {
+      resetSeams();
+    }
+    assertEquals(
+      success.written.filter((w) => w.specName === "vm").map((w) => w.name)
+        .sort(),
+      ["vm-3-web01", "vm-7-db01"],
+    );
+    assertEquals(
+      success.written.some((w) => w.specName === "host" && w.name === "host"),
+      true,
+    );
+    assertEquals(success.deleted, ["vm-9-gone"]);
+
+    const failed = inventoryContext(stored);
+    setCommandExecutor(() =>
+      Promise.resolve({
+        code: 1,
+        stdout: "",
+        stderr: "connection refused",
+      })
+    );
+    try {
+      await assertRejects(
+        () =>
+          inventory.execute(
+            { vmNames: ["web01"], includeDiskDetail: false },
+            failed.context,
+          ),
+        Error,
+        "failed",
+      );
+    } finally {
+      resetSeams();
+    }
+    assertEquals(failed.written, []);
+    assertEquals(failed.deleted, []);
+  },
+);

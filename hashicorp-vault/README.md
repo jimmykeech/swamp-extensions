@@ -161,8 +161,10 @@ Attributes: `vault.name`, `vault.secret_key`, `vault.kv_version`, `rpc.system`,
 on `list`, and `vault.list_depth` on each child request.
 
 `list` walks the metadata tree with a depth cap of 10 and a key cap of 10000.
-`vault.truncated` is true when a cap stopped the walk, so a listing that gave up
-can be told apart from an empty mount.
+A returned list is complete. If a cap stops the walk, `list` records
+`vault.keys_returned` and `vault.truncated` true on the span, then throws; it
+does not return a partial array. A walk that finishes under both caps returns
+the sorted keys and `vault.truncated` false.
 
 These spans cover a case the host does not. swamp emits its own `swamp.vault.*`
 spans when you run a `swamp vault` subcommand, but they carry no attributes, and
@@ -181,15 +183,17 @@ span without it is close to useless for debugging. Treat key names as visible to
 anyone with access to your trace backend, and do not encode sensitive
 information in them.
 
-**Verified against the runtime.** The no-token/no-body guarantee was empirically
-confirmed against swamp `20260725.210408.0` and Deno 2.7.14: Deno's fetch
+**Verified against the runtime.** An upstream `@webframp/hashicorp-vault` canary
+on swamp `20260725.210408.0` and Deno 2.7.14 captured spans under the
+instrumentation scope `@webframp/hashicorp-vault` and confirmed Deno's fetch
 auto-instrumentation is present in the binary but inactive, so `X-Vault-Token`
-and request bodies never enter a span. This property depends on fetch
-instrumentation remaining disabled in the swamp host. If a future swamp or Deno
-release activates it, the token becomes a span attribute that nothing in this
-extension can suppress. See
-[#276](https://github.com/webframp/swamp-extensions/issues/276) for the full
-probe methodology and residual risk inventory.
+and request bodies never enter a span. This fork's instrumentation scope is
+`@jamesakeech/hashicorp-vault` and has not been re-probed on that host build.
+The no-token/no-body guarantee still depends on fetch instrumentation remaining
+disabled in the swamp host. If a future swamp or Deno release activates it, the
+token becomes a span attribute that nothing in this extension can suppress. See
+[#276](https://github.com/webframp/swamp-extensions/issues/276) for the
+historical probe methodology and residual risk inventory.
 
 ## Troubleshooting
 
@@ -221,11 +225,11 @@ keys that are empty, start with `/`, contain a null byte, or contain a `.` or
 path in a way that reaches a different mount or a different Vault API entirely
 (e.g. `secret/data/../../sys`).
 
-**`list` returns fewer keys than expected with no error.** The recursive walk in
-`list` stops at `MAX_DEPTH = 10` or `MAX_KEYS = 10000` and does not throw — it
-silently caps and sets `vault.truncated` on the emitted span instead (see
-Observability below). A deeply nested or very large secret tree can hit either
-cap; check the span attribute rather than assuming the listing is complete.
+**`list` throws because a listing cap was hit.** The recursive walk in `list`
+stops at `MAX_DEPTH = 10` or `MAX_KEYS = 10000`. A returned list is complete. If
+either cap is hit, `list` records `vault.truncated` on the span and throws; it
+does not return a partial array. Flatten a deeply nested secret tree or split a
+very large mount if the cap is in the way.
 
 **Vault API errors show the server's own error list.** `handleResponse` parses
 the JSON error body Vault returns on non-2xx responses and surfaces

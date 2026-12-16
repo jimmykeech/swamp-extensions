@@ -20,6 +20,7 @@ import { assert, assertEquals, assertFalse, assertThrows } from "@std/assert";
 
 import {
   buildMultipart,
+  buildRequest,
   coerceArray,
   extractSettings,
   joinListUrls,
@@ -27,11 +28,18 @@ import {
   rDataHash,
   rDataMatches,
   RDATA_WRITE_KEYS,
+  recordEnsureActionAfterSiblingDeletes,
+  recordEnsureDeleteParams,
+  recordEnsureOnlyDesiredRemains,
+  recordEnsureStaleSiblings,
+  recordEnsureUpdateParams,
   recordInstanceName,
+  recordMatchesAfterWrite,
   slug,
   toNewWriteParams,
   toReadShape,
   toWriteParams,
+  safeJson,
   unwrapEnvelope,
 } from "./technitium.ts";
 
@@ -160,6 +168,84 @@ Deno.test("null and undefined are dropped, not sent as empty", () => {
   );
 });
 
+Deno.test(
+  "an update with no caller TTL includes the existing TTL, and a mismatched read-back fails",
+  () => {
+    // Technitium's update API uses 3600 when ttl is omitted. An address change
+    // that did not send the live TTL would silently reset it; rData-only
+    // read-back would then report success.
+    const currentRData = { ipAddress: "192.0.2.10" };
+    const newRData = { ipAddress: "192.0.2.20" };
+    const params = recordEnsureUpdateParams({
+      domain: "app.example.com",
+      type: "A",
+      liveTtl: 86400,
+      currentRData,
+      newRData,
+    });
+    assertEquals(params.ttl, 86400);
+    assertEquals(params.ipAddress, "192.0.2.10");
+    assertEquals(params.newIpAddress, "192.0.2.20");
+    assert(
+      recordMatchesAfterWrite(
+        "A",
+        newRData,
+        { type: "A", rData: newRData, ttl: 86400 },
+        params.ttl as number,
+      ),
+    );
+    assertFalse(
+      recordMatchesAfterWrite(
+        "A",
+        newRData,
+        { type: "A", rData: newRData, ttl: 3600 },
+        params.ttl as number,
+      ),
+    );
+  },
+);
+
+Deno.test(
+  "single-value record_ensure deletes a stale same-type sibling and is not unchanged",
+  () => {
+    // Two A records at one name: desired equals the second. Updating only
+    // sameType[0] would miss this — the desired rData is already present, so
+    // the old path returned unchanged and left the first address answering.
+    const live = [
+      { type: "A", rData: { ipAddress: "192.0.2.10" } },
+      { type: "A", rData: { ipAddress: "192.0.2.20" } },
+    ];
+    const wanted = { ipAddress: "192.0.2.20" };
+    const stale = recordEnsureStaleSiblings("A", wanted, live, false);
+    assertEquals(stale.length, 1);
+    assertEquals(stale[0].rData, { ipAddress: "192.0.2.10" });
+    assertEquals(
+      recordEnsureDeleteParams({
+        domain: "app.example.com",
+        type: "A",
+        rData: stale[0].rData,
+      }),
+      { domain: "app.example.com", type: "A", ipAddress: "192.0.2.10" },
+    );
+    assertEquals(
+      recordEnsureActionAfterSiblingDeletes("unchanged", stale.length),
+      "updated",
+    );
+    assertFalse(recordEnsureOnlyDesiredRemains("A", wanted, live));
+    assert(
+      recordEnsureOnlyDesiredRemains(
+        "A",
+        wanted,
+        live.filter((r) => rDataMatches("A", wanted, r.rData)),
+      ),
+    );
+    assertEquals(
+      recordEnsureStaleSiblings("A", wanted, live, true),
+      [],
+    );
+  },
+);
+
 // ---------------------------------------------------------------------------
 // Instance naming — collisions here silently fork a record's history
 // ---------------------------------------------------------------------------
@@ -210,6 +296,22 @@ Deno.test("an invalid token is named as such, not as a generic failure", () => {
 Deno.test("a success envelope yields its response, or an empty object", () => {
   assertEquals(unwrapEnvelope({ status: "ok", response: { a: 1 } }, "GET /x"), { a: 1 });
   assertEquals(unwrapEnvelope({ status: "ok" }, "GET /x"), {});
+});
+
+Deno.test("HTTP 200 without a status-ok JSON object is a failed call", () => {
+  // An HTML error page used to parse as {}, skip the status checks, and look
+  // like success — zone_enable would then record a write that never happened.
+  assertThrows(
+    () => unwrapEnvelope(safeJson("<html>nope</html>"), "POST /api/zones/enable"),
+    Error,
+  );
+  assertEquals(
+    unwrapEnvelope(
+      safeJson('{"status":"ok","response":{"zone":"example.com"}}'),
+      "POST /api/zones/enable",
+    ),
+    { zone: "example.com" },
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -299,4 +401,20 @@ Deno.test("every mapping is invertible — no two read keys share a write key", 
       `${type} maps two read keys onto one write key, which cannot round-trip`,
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// Auth — the token must never land in a request URL
+// ---------------------------------------------------------------------------
+
+Deno.test("built requests send the API token only as a Bearer header", () => {
+  const req = buildRequest(
+    { baseUrl: "http://192.0.2.10:5380", apiToken: "secret-token" },
+    "/zones/list",
+    { domain: "example.com" },
+  );
+  assertEquals(req.url.searchParams.has("token"), false);
+  assertEquals(req.url.toString().includes("token="), false);
+  assertEquals(req.url.searchParams.get("domain"), "example.com");
+  assertEquals(req.headers.Authorization, "Bearer secret-token");
 });

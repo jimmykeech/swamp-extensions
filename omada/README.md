@@ -40,9 +40,10 @@ globalArguments:
 Optional arguments include `siteFilter` (site names; default: all accessible
 sites), `controllerLabel`, and `requestTimeoutSec` (default: 30).
 
-The Open API is required. Optional `username` and `password` arguments enable
-web API fallback reads. A failed web login produces a warning; Open API reads
-continue.
+The Open API is required. Optional `username` and `password` arguments only
+attempt a controller web login. Success is recorded as `webApiAvailable` on
+the controller resource. A failed login produces a warning; Open API reads
+continue. These credentials do not add inventory fields.
 
 ## Read inventory and drift
 

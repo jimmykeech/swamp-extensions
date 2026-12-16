@@ -243,7 +243,7 @@ Deno.test("list_tree: writes a prefixed tree snapshot with counts", async () => 
   assertEquals(written.length, 1);
   assertEquals(written[0].specName, "tree");
   // Prefixed so it cannot overwrite the base type's `repo`/`issues` snapshots.
-  assertEquals(written[0].name, "tree__o__r");
+  assertEquals(written[0].name, "tree__o__r__HEAD");
   assertEquals(dataOf(written[0]).fileCount, 5);
   assertEquals(dataOf(written[0]).dirCount, 1);
   assertEquals(dataOf(written[0]).sha, "deadbeef");
@@ -417,7 +417,7 @@ Deno.test("get_file: reads content into a slugged instance name", async () => {
   });
   const written = getWrittenResources();
   assertEquals(written[0].specName, "file");
-  assertEquals(written[0].name, "file__o__r__main.tf");
+  assertEquals(written[0].name, "file__o__r__HEAD__main.tf");
   assertEquals(dataOf(written[0]).content, 'resource "x" "y" {}\n');
   assertEquals(dataOf(written[0]).size, 20);
   assertEquals(dataOf(written[0]).truncated, false);
@@ -441,7 +441,7 @@ Deno.test("get_file: slug flattens separators in nested paths", async () => {
   });
   assertEquals(
     getWrittenResources()[0].name,
-    "file__o__r__modules_proxmox-vm_main.tf",
+    "file__o__r__HEAD__modules_proxmox-vm_main.tf",
   );
 });
 
@@ -502,6 +502,44 @@ Deno.test("get_file: throws a clear error when the file is absent", async () => 
   });
 });
 
+Deno.test("two refs of the same owner/repo/path produce different instance names", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const refs = ["main", "refs/heads/main"];
+  await withFetch(repoRouter(IAC_BLOBS), async () => {
+    for (const ref of refs) {
+      await methods.list_tree.execute(
+        parseArgs("list_tree", { owner: "o", repo: "r", ref }),
+        context,
+      );
+      await methods.get_file.execute(
+        parseArgs("get_file", {
+          owner: "o",
+          repo: "r",
+          path: "main.tf",
+          ref,
+        }),
+        context,
+      );
+      await methods.snapshot_code.execute(
+        parseArgs("snapshot_code", { owner: "o", repo: "r", ref }),
+        context,
+      );
+    }
+  });
+  const names = getWrittenResources().map((w) => w.name);
+  assertEquals(names, [
+    "tree__o__r__main",
+    "file__o__r__main__main.tf",
+    "code__o__r__main",
+    "tree__o__r__refs_heads_main",
+    "file__o__r__refs_heads_main__main.tf",
+    "code__o__r__refs_heads_main",
+  ]);
+  assertEquals(new Set(names).size, names.length);
+});
+
 // ── snapshot_code ─────────────────────────────────────────────────────────────
 
 Deno.test("snapshot_code: reads text files, excludes state and binaries by default", async () => {
@@ -516,7 +554,7 @@ Deno.test("snapshot_code: reads text files, excludes state and binaries by defau
   });
   const written = getWrittenResources();
   assertEquals(written[0].specName, "codebase");
-  assertEquals(written[0].name, "code__o__r");
+  assertEquals(written[0].name, "code__o__r__HEAD");
   const data = dataOf(written[0]);
   // Output is sorted by path so the snapshot reads like the repo.
   assertEquals(data.files.map((f: { path: string }) => f.path), [
@@ -703,6 +741,104 @@ Deno.test("snapshot_code: max_total_bytes stops the run and flags truncation", a
   assertEquals(data.truncated, true);
   assert(
     data.skipped.some((s: { reason: string }) => s.reason === "over_budget"),
+  );
+});
+
+Deno.test("snapshot_code: forwards max_entries and a truncated tree sets truncated", async () => {
+  assertEquals(
+    parseArgs("snapshot_code", { owner: "o", repo: "r" }).max_entries,
+    5000,
+  );
+
+  // Cap the tree walk below the file/byte budgets. Paths the tree API never
+  // returned cannot appear in skipped, and truncated must still be true.
+  const capped = createModelTestContext({ globalArgs: GLOBAL });
+  const blobs: Blob[] = [
+    { path: "a.tf", body: "a\n" },
+    { path: "b.tf", body: "b\n" },
+    { path: "c.tf", body: "c\n" },
+    { path: "d.tf", body: "d\n" },
+  ];
+  await withFetch(repoRouter(blobs), async () => {
+    await methods.snapshot_code.execute(
+      parseArgs("snapshot_code", {
+        owner: "o",
+        repo: "r",
+        max_entries: 2,
+      }),
+      capped.context,
+    );
+  });
+  const cappedData = dataOf(capped.getWrittenResources()[0]);
+  const seen = new Set([
+    ...cappedData.files.map((f: { path: string }) => f.path),
+    ...cappedData.skipped.map((s: { path: string }) => s.path),
+  ]);
+  assertEquals([...seen].sort(), ["a.tf", "b.tf"]);
+  assertEquals(cappedData.truncated, true);
+  assertEquals(cappedData.skippedCount, 0);
+
+  // Upstream truncated flag must set truncated even with room in every budget.
+  const flagged = createModelTestContext({ globalArgs: GLOBAL });
+  await withFetch(
+    repoRouter([{ path: "only.tf", body: "x\n" }], { truncated: true }),
+    async () => {
+      await methods.snapshot_code.execute(
+        parseArgs("snapshot_code", { owner: "o", repo: "r" }),
+        flagged.context,
+      );
+    },
+  );
+  const flaggedData = dataOf(flagged.getWrittenResources()[0]);
+  assertEquals(flaggedData.fileCount, 1);
+  assertEquals(flaggedData.skippedCount, 0);
+  assertEquals(flaggedData.truncated, true);
+});
+
+Deno.test("snapshot_code: max_total_bytes holds when concurrency is greater than 1", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  // Eight equal files, six workers. Each body is 10× U+00E9 (UTF-8: 2 bytes,
+  // JS string length: 1). Counting content.length would store five files
+  // (50 code units) while keeping 100 bytes of content.
+  const blobs: Blob[] = Array.from({ length: 8 }, (_, i) => ({
+    path: `f${String(i).padStart(2, "0")}.tf`,
+    body: "é".repeat(10),
+  }));
+  await withFetch(repoRouter(blobs), async () => {
+    await methods.snapshot_code.execute(
+      parseArgs("snapshot_code", {
+        owner: "o",
+        repo: "r",
+        max_total_bytes: 50,
+        concurrency: 6,
+      }),
+      context,
+    );
+  });
+  const data = dataOf(getWrittenResources()[0]);
+  assert(data.totalBytes <= 50, "budget must never be exceeded");
+  assertEquals(
+    data.totalBytes,
+    data.files.reduce((n: number, f: { size: number }) => n + f.size, 0),
+  );
+  assertEquals(data.fileCount, 2);
+  assertEquals(data.truncated, true);
+  const accounted = new Set([
+    ...data.files.map((f: { path: string }) => f.path),
+    ...data.skipped.map((s: { path: string }) => s.path),
+  ]);
+  for (const blob of blobs) {
+    assert(
+      accounted.has(blob.path),
+      `${blob.path} missing from files and skipped`,
+    );
+  }
+  assertEquals(
+    data.skipped.filter((s: { reason: string }) => s.reason === "over_budget")
+      .length,
+    6,
   );
 });
 

@@ -20,6 +20,15 @@ The default match list is the last 20 games and includes gold, experience, and
 damage. A longer list or any filter reads match history, which often omits those
 columns.
 
+`stats`, `matches`, `heroes`, and `peers` accept `limit`, `offset`, `date`,
+`gameMode`, `lobbyType`, `heroId`, `laneRole`, `significant`, and `win`.
+`offset` is how many matches to skip before this window. `date` keeps only
+matches from this many days ago through today. `gameMode` is a Dota 2 game mode
+id (22 is All Draft, 23 is Turbo, and 2 is Captains Mode). `lobbyType` is a
+lobby type id (7 is ranked and 0 is unranked). `heroId` keeps only matches on
+that hero. `laneRole` is 1 safe lane, 2 mid, 3 off lane, or 4 jungle. `win` is
+true for wins or false for losses.
+
 ## Install
 
 ```sh

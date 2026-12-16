@@ -19,9 +19,8 @@ Two pieces:
 OSV.dev has no Nix ecosystem. A finding with confidence `version-match` means
 the same package name and version are vulnerable in another catalog. Findings
 with confidence `nixpkgs-advisory` or `nix-advisory` come from the published
-GitHub security advisories for NixOS/nixpkgs and NixOS/nix. An advisory range
-that this scanner cannot parse is kept, so a listed fix can still appear when
-the installed version is already newer.
+GitHub security advisories for NixOS/nixpkgs and NixOS/nix. GitHub advisories
+without a parsed version range are not reported.
 
 ## Installation
 
@@ -30,9 +29,12 @@ swamp extension install @jamesakeech/nix-vm-vuln
 ```
 
 The host that runs swamp needs an `ssh` client. The guest needs a booted NixOS
-system and `nix-store` on `PATH`. The default SSH user is `jimmykeech` and the
-default port is 22. Key authentication uses the SSH agent, or an identity file
-path passed as `identityFile`. The scan stores that path only as an argument
+system and `nix-store` on `PATH`. Set `sshUser`; there is no default user. The
+default port is 22. SSH uses `StrictHostKeyChecking=yes`, so the host key must
+already be in `known_hosts`. Leave `identityFile` empty to use the SSH agent.
+Otherwise the path must be absolute, must not contain `..`, and may contain
+only letters, digits, and `._+/-`, for example
+`/home/example/.ssh/id_ed25519`. The scan stores that path only as an argument
 on the behavior, not in the scan resource.
 
 ## Usage

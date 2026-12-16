@@ -43,13 +43,9 @@ export const datastore = {
       },
 
       resolveDatastorePath: (repoDir: string): string => {
-        lastRepoDir = repoDir;
         const path = `${repoDir}/.swamp/datastore`;
-        try {
-          Deno.mkdirSync(path, { recursive: true });
-        } catch {
-          // Swallow — swamp core surfaces permission errors via the verifier.
-        }
+        Deno.mkdirSync(path, { recursive: true });
+        lastRepoDir = repoDir;
         return path;
       },
 

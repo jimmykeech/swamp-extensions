@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
-import { MongoClient } from "npm:mongodb@6.17.0";
+import { MongoClient } from "npm:mongodb@7.9.0";
 import { ConfigSchema, pathsCollectionName } from "./config.ts";
 import { getSidecar } from "./sidecar.ts";
 import { createSyncService, type DatastoreSyncService } from "./sync.ts";

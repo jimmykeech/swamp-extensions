@@ -28,6 +28,8 @@ const DEFAULT_BASE_URL = "https://letterboxd.com";
 // Letterboxd rejects empty/unknown User-Agents; a Mozilla-prefixed UA is accepted.
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (compatible; swamp-letterboxd/1.0; +https://github.com/jimmykeech/swamp-extensions)";
+/** Public RSS is a rolling window of about this many `<item>` elements. */
+const RSS_FEED_WINDOW = 50;
 
 /** Global arguments shared by every method on a Letterboxd diary model. */
 const GlobalArgsSchema = z.object({
@@ -127,6 +129,21 @@ function toBool(v: unknown): boolean {
 function watchIdFromGuid(guid: string): number | null {
   const m = guid.match(/(\d+)\s*$/);
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * RSS pubDate as ISO-8601. Missing dates fall back to `fallback`. Present but
+ * unparseable returns null so the caller can skip that watch instead of
+ * throwing after earlier watches in the same run.
+ */
+function publishedAtFromPubDate(
+  pubDate: string | undefined,
+  fallback: string,
+): string | null {
+  if (!pubDate) return fallback;
+  const date = new Date(pubDate);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
 }
 
 /** Extract the poster URL and cleaned review text from an entry's description. */
@@ -238,7 +255,23 @@ async function fetchFeedItems(ctx: ExecContext): Promise<RawItem[]> {
 /** Model definition for monitoring a user's Letterboxd film diary. */
 export const model = {
   type: "@jamesakeech/letterboxd",
-  version: "2026.07.20.1",
+  version: "2026.12.16.3",
+  upgrades: [{
+    toVersion: "2026.12.16.1",
+    description:
+      "truncated means the RSS window was full, not that the caller limit was reached after list filtering",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "an unparseable RSS pubDate is skipped instead of failing the rest of the diary pull",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     "diaryEntry": {
@@ -284,18 +317,25 @@ export const model = {
         const watches = items.filter(
           (it) => it.watchedDate && it.filmTitle && it.guid,
         );
-        // A full window means older watches may exist beyond the feed's horizon.
-        const truncated = watches.length >= args.limit;
-        const handles: DataHandle[] = [];
+        const pending: Omit<
+          z.infer<typeof DiaryEntrySchema>,
+          "truncated" | "fetchedAt"
+        >[] = [];
+        let stoppedEarly = false;
         for (const it of watches) {
-          if (handles.length >= args.limit) break;
+          if (pending.length >= args.limit) {
+            stoppedEarly = true;
+            break;
+          }
           const watchedDate = it.watchedDate as string;
           if (args.sinceDate && watchedDate < args.sinceDate) continue;
           const guid = it.guid as string;
           const watchId = watchIdFromGuid(guid);
           if (watchId === null) continue;
+          const publishedAt = publishedAtFromPubDate(it.pubDate, fetchedAt);
+          if (publishedAt === null) continue;
           const { posterUrl, review } = parseDescription(it.description);
-          const record: z.infer<typeof DiaryEntrySchema> = {
+          pending.push({
             watchId,
             guid,
             filmTitle: it.filmTitle as string,
@@ -308,14 +348,26 @@ export const model = {
             letterboxdUri: it.link ?? "",
             posterUrl,
             review,
-            publishedAt: it.pubDate
-              ? new Date(it.pubDate).toISOString()
-              : fetchedAt,
+            publishedAt,
+          });
+        }
+        // Truncation is about the RSS window, not the caller limit after lists
+        // are dropped. A full feed (raw `<item>` count at the cap) still hides
+        // older watches; so does stopping early with watches left to record.
+        const truncated = items.length >= RSS_FEED_WINDOW || stoppedEarly;
+        const handles: DataHandle[] = [];
+        for (const entry of pending) {
+          const record: z.infer<typeof DiaryEntrySchema> = {
+            ...entry,
             truncated,
             fetchedAt,
           };
           handles.push(
-            await ctx.writeResource("diaryEntry", `d-${watchId}`, record),
+            await ctx.writeResource(
+              "diaryEntry",
+              `d-${entry.watchId}`,
+              record,
+            ),
           );
         }
         ctx.logger?.info("Recorded {count} diary watch(es)", {

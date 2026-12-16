@@ -247,6 +247,9 @@ const SnapshotCodeArgs = z.object({
   concurrency: z.number().int().positive().max(16).default(6).describe(
     "Parallel file fetches.",
   ),
+  max_entries: z.number().int().positive().max(20000).default(5000).describe(
+    "Stop paginating after this many tree entries. Entries beyond max_entries are not returned by the tree API, so they cannot be listed in skipped.",
+  ),
 });
 
 // ── Runtime context ───────────────────────────────────────────────────────────
@@ -265,15 +268,6 @@ type Context = {
 };
 
 /**
- * Instance names are prefixed per spec — the base model keys its snapshots
- * `owner__repo`, and instance names map straight to storage paths, so an
- * unprefixed `owner__repo` here would overwrite `repo`/`issues` data on disk.
- */
-function instanceName(spec: string, owner: string, repo: string): string {
-  return `${spec}__${owner}__${repo}`;
-}
-
-/**
  * Locale-independent path comparator — matches git's own byte ordering, so a
  * snapshot's file order is reproducible regardless of the host's locale.
  */
@@ -281,9 +275,26 @@ function byPath(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Collapse a file path into a filesystem-safe instance name fragment. */
+/** Collapse a path or ref into a filesystem-safe instance name fragment. */
 function pathSlug(path: string): string {
   return path.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120);
+}
+
+/**
+ * Instance names are prefixed per spec — the base model keys its snapshots
+ * `owner__repo`, and instance names map straight to storage paths, so an
+ * unprefixed `owner__repo` here would overwrite `repo`/`issues` data on disk.
+ * A slug of `ref` is included so two refs of the same repository do not
+ * overwrite each other; `refs/heads/main` and `main` stay distinct because
+ * they are different strings.
+ */
+function instanceName(
+  spec: string,
+  owner: string,
+  repo: string,
+  ref: string,
+): string {
+  return `${spec}__${owner}__${repo}__${pathSlug(ref)}`;
 }
 
 /** Page through `/git/trees/{ref}?recursive=1` until exhausted or capped. */
@@ -430,7 +441,7 @@ export const extension = {
         const files = entries.filter((e) => e.type === "blob");
         const handle = await context.writeResource(
           "tree",
-          instanceName("tree", args.owner, args.repo),
+          instanceName("tree", args.owner, args.repo, args.ref),
           {
             owner: args.owner,
             repo: args.repo,
@@ -483,7 +494,9 @@ export const extension = {
         const { content, truncated } = decodeCapped(bytes, args.max_bytes);
         const handle = await context.writeResource(
           "file",
-          `file__${args.owner}__${args.repo}__${pathSlug(args.path)}`,
+          `${instanceName("file", args.owner, args.repo, args.ref)}__${
+            pathSlug(args.path)
+          }`,
           {
             owner: args.owner,
             repo: args.repo,
@@ -525,7 +538,7 @@ export const extension = {
           args.owner,
           args.repo,
           args.ref,
-          20000,
+          args.max_entries,
         );
 
         const excludes = args.no_default_excludes
@@ -567,8 +580,19 @@ export const extension = {
         let budgetHit = false;
         let cursor = 0;
 
+        /** Reserve `n` bytes on the single running total, or mark the budget spent. */
+        const reserveBytes = (n: number): boolean => {
+          if (totalBytes + n > args.max_total_bytes) {
+            budgetHit = true;
+            return false;
+          }
+          totalBytes += n;
+          return true;
+        };
+
         const worker = async () => {
           while (true) {
+            // Claim the next path only while the running total still has room.
             if (budgetHit) return;
             const index = cursor++;
             if (index >= selected.length) return;
@@ -598,21 +622,20 @@ export const extension = {
               });
               continue;
             }
-            if (totalBytes + bytes.length > args.max_total_bytes) {
-              budgetHit = true;
+            // Take this file only after reserving its size under one running total.
+            if (!reserveBytes(bytes.length)) {
               skipped.push({
                 path: entry.path,
                 size: bytes.length,
                 reason: "over_budget",
               });
-              return;
+              continue;
             }
 
             const { content, truncated } = decodeCapped(
               bytes,
               args.max_file_bytes,
             );
-            totalBytes += content.length;
             files.push({
               path: entry.path,
               sha: entry.sha,
@@ -630,6 +653,17 @@ export const extension = {
           ),
         );
 
+        // Workers that see budgetHit stop claiming, so leftover selected
+        // paths never reach files or skipped unless we mark them here.
+        for (let i = cursor; i < selected.length; i++) {
+          budgetHit = true;
+          skipped.push({
+            path: selected[i].path,
+            size: selected[i].size ?? 0,
+            reason: "over_budget",
+          });
+        }
+
         // Restore tree order so the snapshot reads like the repo, not the queue.
         // Codepoint order, not localeCompare: locale-dependent sorting would
         // reorder identical content across machines and churn data versions.
@@ -638,7 +672,7 @@ export const extension = {
 
         const handle = await context.writeResource(
           "codebase",
-          instanceName("code", args.owner, args.repo),
+          instanceName("code", args.owner, args.repo, args.ref),
           {
             owner: args.owner,
             repo: args.repo,

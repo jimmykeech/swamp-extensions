@@ -15,6 +15,57 @@ export interface DatastoreVerifier {
 
 const TYPE = "@jamesakeech/mongodb-datastore";
 
+/** Fields shared by MongoDB `hello` (5.0+) and `isMaster` (4.x) replies. */
+export interface HelloCommandDocument {
+  readonly setName?: string;
+  readonly isWritablePrimary?: boolean;
+  readonly ismaster?: boolean;
+  readonly primary?: string;
+}
+
+/** Topology view used by replica-set and primary health checks. */
+export interface NormalizedHello {
+  readonly setName: string | undefined;
+  readonly isWritablePrimary: boolean;
+  readonly primary: string | undefined;
+}
+
+/**
+ * Maps a hello or isMaster command document onto one topology view.
+ *
+ * `setName` and `primary` come from the same fields on both replies. A writable
+ * primary is `isWritablePrimary === true` (hello) or `ismaster === true`
+ * (isMaster).
+ */
+export function normalizeHelloReply(
+  reply: HelloCommandDocument,
+): NormalizedHello {
+  return {
+    setName: reply.setName,
+    isWritablePrimary: reply.isWritablePrimary === true ||
+      reply.ismaster === true,
+    primary: reply.primary,
+  };
+}
+
+/**
+ * True when a failed `hello` is CommandNotFound (MongoDB 4.x), not a
+ * connectivity failure. Code 59, or a message containing both
+ * "no such command" and "hello".
+ */
+export function isUnknownHelloCommand(error: unknown): boolean {
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code: unknown }).code === 59
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("no such command") && message.includes("hello");
+}
+
 export function createVerifier(
   cfg: MongoDatastoreConfig,
   getClient: (repoDir: string) => Promise<ClientHandle>,
@@ -26,12 +77,14 @@ export function createVerifier(
       try {
         const { client } = await getClient(repoDir);
         const admin = client.db("admin");
-        const hello = await admin.command({ hello: 1 }) as {
-          ok?: number;
-          setName?: string;
-          isWritablePrimary?: boolean;
-          primary?: string;
-        };
+        let reply: HelloCommandDocument;
+        try {
+          reply = await admin.command({ hello: 1 }) as HelloCommandDocument;
+        } catch (error) {
+          if (!isUnknownHelloCommand(error)) throw error;
+          reply = await admin.command({ isMaster: 1 }) as HelloCommandDocument;
+        }
+        const hello = normalizeHelloReply(reply);
         const latencyMs = Math.round(performance.now() - start);
 
         if (!hello.setName) {
@@ -93,6 +146,21 @@ export function createVerifier(
   };
 }
 
-function sanitizeUri(uri: string): string {
-  return uri.replace(/\/\/([^@/]+)@/, "//***@");
+/**
+ * Redacts userinfo from a MongoDB URI for health-check details.
+ *
+ * Userinfo is the part before the last `@` in the authority (before the first
+ * `/` or `?`). Matching the first `@` would leak a password that contains `@`.
+ */
+export function sanitizeUri(uri: string): string {
+  const schemeEnd = uri.indexOf("://");
+  if (schemeEnd === -1) return uri;
+  const prefix = uri.slice(0, schemeEnd + 3);
+  const rest = uri.slice(schemeEnd + 3);
+  const authorityEnd = rest.search(/[/?]/);
+  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+  const suffix = authorityEnd === -1 ? "" : rest.slice(authorityEnd);
+  const lastAt = authority.lastIndexOf("@");
+  if (lastAt === -1) return uri;
+  return `${prefix}***@${authority.slice(lastAt + 1)}${suffix}`;
 }

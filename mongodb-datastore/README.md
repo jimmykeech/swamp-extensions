@@ -176,7 +176,7 @@ swamp extension push mongodb-datastore/manifest.yaml --dry-run --json
 ```
 
 Choose a new version before publishing another release. Contributor notes:
-[CLAUDE.md](CLAUDE.md) and [SWAMP.md](SWAMP.md).
+[CLAUDE.md](CLAUDE.md) and the repository root rules.
 
 For MongoDB queries inside workflows, see the separate
 [`@keeb/mongodb`](https://github.com/keeb/swamp-mongodb) model extension.

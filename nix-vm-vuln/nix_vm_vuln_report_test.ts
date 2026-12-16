@@ -5,7 +5,7 @@ import { report } from "./nix_vm_vuln_report.ts";
 const scan = VulnerabilityScan.parse({
   scannedAt: "2026-11-26T03:04:05.000Z",
   host: "192.0.2.10",
-  sshUser: "jimmykeech",
+  sshUser: "example",
   hostname: "guest",
   osName: "NixOS",
   osVersion: "26.05",
@@ -55,7 +55,7 @@ Deno.test("report reads the stored scan and skips other behavior types", async (
     },
   });
   assertStringIncludes(rendered.markdown, "CVE-2024-5535");
-  assertStringIncludes(rendered.markdown, "jimmykeech@192.0.2.10");
+  assertStringIncludes(rendered.markdown, "example@192.0.2.10");
   assertEquals(rendered.json.status, "succeeded");
 
   const other = await report.execute({

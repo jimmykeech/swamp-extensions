@@ -1,6 +1,7 @@
 manifestVersion: 1
 name: "@jamesakeech/kanidm"
-version: "2026.11.12.2"
+version: "2026.12.16.4"
+license: MIT
 description: "Configure Kanidm OAuth2 clients and groups through the Kanidm HTTP API, and extend OpenBao configuration for Kanidm OIDC."
 repository: https://github.com/jimmykeech/swamp-extensions
 paths:
@@ -10,6 +11,7 @@ models:
   - openbao_oidc.ts
 additionalFiles:
   - README.md
+  - LICENSE.md
 labels:
   - kanidm
   - oidc

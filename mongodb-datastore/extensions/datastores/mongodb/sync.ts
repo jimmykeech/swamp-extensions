@@ -2,7 +2,7 @@ import {
   type AnyBulkWriteOperation,
   Binary,
   type Collection,
-} from "npm:mongodb@6.17.0";
+} from "npm:mongodb@7.9.0";
 import type { ClientHandle } from "./client.ts";
 import { createControlPlaneStore } from "./control_plane.ts";
 type ControlPlaneStore = ReturnType<typeof createControlPlaneStore>;
@@ -148,9 +148,12 @@ const BLOB_INLINE_MAX = 15 * 1024 * 1024;
 const BLOB_CHUNK_BYTES = 8 * 1024 * 1024;
 // Per-bulkWrite payload bound for inline blobs (stays under wire protocol cap).
 const BULK_INLINE_BYTES = 14 * 1024 * 1024;
-// MongoDB error codes we tolerate per-op without aborting the batch.
+// Duplicate key is the only blob insert error a push may ignore. A retry of
+// an interrupted chunked push can finish without re-uploading completed
+// chunks. Every other write error — including document-too-large (10334) —
+// is fatal: swallowing it would let the caller upsert `_paths` for hashes
+// whose blobs were never stored, and peers would skip those paths forever.
 const ERR_DUP_KEY = 11000;
-const ERR_DOC_TOO_LARGE = 10334;
 // Cache-relative paths holding model content bytes: `data/<type>/<id>/.../raw`.
 // A metadataOnly pull excludes these and leaves them to lazy hydration.
 const RAW_CONTENT_RE = /^(?:[^/]+\/)?data\/.*\/raw$/;
@@ -340,8 +343,9 @@ export function createSyncService(
     const paths = db.collection<PathDoc>(pathsCollectionName(cfg));
     const blobs = db.collection<BlobDoc>(blobsCollectionName(cfg));
     if (!updatedAtIndexEnsured) {
-      await paths.createIndex({ updatedAt: 1 }).catch(() => undefined);
-      updatedAtIndexEnsured = true;
+      updatedAtIndexEnsured = await ensureUpdatedAtIndex(() =>
+        paths.createIndex({ updatedAt: 1 })
+      );
     }
     return { paths, blobs };
   }
@@ -1261,6 +1265,39 @@ async function assembleChunkedBlob(
   return out;
 }
 
+/**
+ * Attempt to create the `_paths.updatedAt` index. Returns true when create
+ * succeeded so callers can stop retrying; false when it threw so the next
+ * `resources()` call retries. A missing index is degraded, not fatal —
+ * watermark pulls scan `_paths` until create succeeds.
+ */
+export async function ensureUpdatedAtIndex(
+  createIndex: () => Promise<unknown>,
+): Promise<boolean> {
+  try {
+    await createIndex();
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(
+      `updatedAt index was not created; watermark pulls will scan _paths until it succeeds: ${message}`,
+    );
+    return false;
+  }
+}
+
+/**
+ * Decide whether a blob bulk-insert write error should abort the push.
+ *
+ * Duplicate key (11000) is non-fatal so a retry of an interrupted chunked
+ * push can finish. Document-too-large (10334) and every other write error
+ * are fatal: returning insertedCount would let the caller upsert `_paths`
+ * for hashes whose blobs were never stored.
+ */
+export function blobInsertErrorIsFatal(code: number): boolean {
+  return code !== ERR_DUP_KEY;
+}
+
 async function safeBulkInsertBlobs(
   blobs: Collection<BlobDoc>,
   ops: AnyBulkWriteOperation<BlobDoc>[],
@@ -1275,9 +1312,7 @@ async function safeBulkInsertBlobs(
       insertedCount?: number;
     };
     const writeErrors = wErr.writeErrors ?? [];
-    const fatal = writeErrors.find(
-      (e) => e.code !== ERR_DUP_KEY && e.code !== ERR_DOC_TOO_LARGE,
-    );
+    const fatal = writeErrors.find((e) => blobInsertErrorIsFatal(e.code));
     if (fatal) throw err;
     if (writeErrors.length === 0) throw err;
     return wErr.insertedCount ?? 0;

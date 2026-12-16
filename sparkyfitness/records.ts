@@ -592,3 +592,64 @@ export function listRows(value: unknown, keys: string[]): unknown[] {
   }
   return [];
 }
+
+function positiveInt(value: unknown): number | undefined {
+  const n = numberOrNull(value);
+  if (n == null || !Number.isInteger(n) || n <= 0) return undefined;
+  return n;
+}
+
+function firstPositiveInt(
+  row: Record<string, unknown>,
+  keys: string[],
+): number | undefined {
+  for (const key of keys) {
+    const n = positiveInt(row[key]);
+    if (n !== undefined) return n;
+  }
+  return undefined;
+}
+
+const totalKeys = ["total", "totalCount", "total_count", "totalItems"];
+const capKeys = [
+  "limit",
+  "pageSize",
+  "page_size",
+  "item_display_limit",
+  "food_display_limit",
+  "itemDisplayLimit",
+  "foodDisplayLimit",
+];
+
+/**
+ * True when a catalog page is likely incomplete.
+ *
+ * SparkyFitness can ignore the requested `limit` and apply the account display
+ * cap instead, returning a full page with no extra rows for the client to
+ * slice. A page at or above the requested limit, equal to a smaller cap on the
+ * body, or equal to the limit that was sent is truncated when no total is
+ * present.
+ */
+export function searchPageTruncated(
+  returned: number,
+  requestedLimit: number,
+  sentLimit: number | undefined,
+  body: unknown,
+): boolean {
+  if (returned >= requestedLimit) return true;
+  if (sentLimit !== undefined && returned === sentLimit) return true;
+  const row = record(body);
+  if (!row) return false;
+  const nested = record(row.pagination);
+  const total = firstPositiveInt(row, totalKeys) ??
+    (nested ? firstPositiveInt(nested, totalKeys) : undefined);
+  if (total !== undefined && total > returned) return true;
+  const cap = firstPositiveInt(row, capKeys) ??
+    (nested
+      ? firstPositiveInt(nested, ["limit", "pageSize", "page_size"])
+      : undefined);
+  if (cap !== undefined && cap < requestedLimit && returned === cap) {
+    return true;
+  }
+  return row.hasMore === true || nested?.hasMore === true;
+}

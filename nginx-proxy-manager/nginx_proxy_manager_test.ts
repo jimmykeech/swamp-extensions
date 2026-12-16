@@ -1149,6 +1149,107 @@ Deno.test("applyProxyHost toggles enabled only when it differs", async () => {
   });
 });
 
+Deno.test("applyProxyHost update omits locations does not post empty locations", async () => {
+  const existingLocations = [{
+    path: "/api",
+    forward_scheme: "http",
+    forward_host: "192.0.2.21",
+    forward_port: 80,
+    advanced_config: "",
+  }];
+  const state = emptyStub({
+    proxyHosts: [{
+      id: 42,
+      domain_names: ["media.example.com"],
+      forward_scheme: "http",
+      forward_host: "192.0.2.20",
+      forward_port: 8096,
+      certificate_id: 4,
+      http2_support: true,
+      advanced_config: "client_max_body_size 0;",
+      locations: existingLocations,
+      enabled: true,
+    }],
+  });
+  await withStub(state, async (ctx, seen) => {
+    await model.methods.applyProxyHost.execute(
+      ApplyProxyHostArgsSchema.parse({
+        domainNames: ["media.example.com"],
+        forwardHost: "192.0.2.20",
+        forwardPort: 9000,
+      }),
+      ctx.context,
+    );
+
+    const writes = seen.filter((s) =>
+      (s.method === "POST" || s.method === "PUT") &&
+      s.path.includes("/proxy-hosts")
+    );
+    for (const write of writes) {
+      assert(
+        !(Array.isArray(write.body?.locations) &&
+          write.body.locations.length === 0),
+        `${write.method} ${write.path} must not send locations: []`,
+      );
+    }
+    const put = writes.find((s) =>
+      s.method === "PUT" && s.path === "/api/nginx/proxy-hosts/42"
+    );
+    assert(put?.body);
+    assertEquals(put.body.locations, existingLocations);
+    assertEquals(state.proxyHosts[0].locations, existingLocations);
+    assertEquals(state.proxyHosts[0].certificate_id, 4);
+    assertEquals(state.proxyHosts[0].http2_support, true);
+    assertEquals(state.proxyHosts[0].advanced_config, "client_max_body_size 0;");
+  });
+});
+
+Deno.test("applyProxyHost fails when enable/disable is rejected", async () => {
+  // NPM ignores `enabled` on the host body. A 500 from /disable must fail
+  // the method — logging a warning while recording change.ok true would
+  // leave the host enabled and the apply looking successful.
+  const state = emptyStub({
+    proxyHosts: [{ id: 42, domain_names: ["a.example.com"], enabled: true }],
+  });
+  const seen: Seen[] = [];
+  const controller = new AbortController();
+  const server = Deno.serve(
+    { port: 0, signal: controller.signal, onListen: () => {} },
+    (req) => {
+      const url = new URL(req.url);
+      if (
+        url.pathname.endsWith("/disable") || url.pathname.endsWith("/enable")
+      ) {
+        return json({ error: { message: "toggle failed" } }, 500);
+      }
+      return routeStub(state, seen, req, url, { value: 100 });
+    },
+  );
+  try {
+    const ctx = stubContext(`http://127.0.0.1:${server.addr.port}`);
+    const err = await assertRejects(
+      () =>
+        model.methods.applyProxyHost.execute(
+          ApplyProxyHostArgsSchema.parse({
+            domainNames: ["a.example.com"],
+            forwardHost: "192.0.2.20",
+            forwardPort: 80,
+            enabled: false,
+          }),
+          ctx.context,
+        ),
+      NpmError,
+      "could not be disabled",
+    );
+    assertEquals(err.status, 500);
+    assertStringIncludes(err.message, "toggle failed");
+    assertEquals(written(ctx, "change").length, 0);
+  } finally {
+    controller.abort();
+    await server.finished;
+  }
+});
+
 Deno.test("applyProxyHost refuses sslForced without a certificate", async () => {
   await withStub(emptyStub(), async (ctx, seen) => {
     // Must throw before touching the API — a forced-SSL host with no
@@ -1168,7 +1269,15 @@ Deno.test("applyProxyHost refuses sslForced without a certificate", async () => 
       "sslForced requires a certificate",
     );
     assertEquals(ctx.getWrittenResources().length, 0);
-    assertEquals(seen.filter((s) => s.path !== "/api/tokens").length, 0);
+    // A GET to see whether the host already has a certificate is required
+    // now that omitted certificateId no longer means 0. The create/update
+    // itself must not run.
+    assertEquals(
+      seen.filter((s) =>
+        s.path !== "/api/tokens" && s.method !== "GET"
+      ).length,
+      0,
+    );
   });
 });
 

@@ -20,7 +20,7 @@ import {
 } from "npm:@opentelemetry/sdk-trace-base@2.12.0";
 import { AsyncLocalStorageContextManager } from "npm:@opentelemetry/context-async-hooks@2.12.0";
 import { assertVaultExportConformance } from "@swamp-club/swamp-testing";
-import { vault } from "./hashicorp.ts";
+import { formatKvSecret, vault } from "./hashicorp.ts";
 
 // ---------------------------------------------------------------------------
 // Export conformance tests
@@ -88,6 +88,16 @@ Deno.test("createProvider accepts valid config", () => {
     token: "hvs.test-token",
   });
   assertEquals(provider.getName(), "test-vault");
+});
+
+Deno.test("formatKvSecret unwraps only a lone string value", () => {
+  assertEquals(formatKvSecret({ value: "s3cret" }), "s3cret");
+  assertEquals(
+    JSON.parse(formatKvSecret({ value: "s3cret", user: "svc" })),
+    { value: "s3cret", user: "svc" },
+  );
+  assertEquals(JSON.parse(formatKvSecret({ user: "svc" })), { user: "svc" });
+  assertEquals(JSON.parse(formatKvSecret({ value: 1 })), { value: 1 });
 });
 
 // ---------------------------------------------------------------------------
@@ -428,6 +438,28 @@ Deno.test({
       secrets.set("multi-key", { user: "admin", pass: "secret" });
       const result = await provider.get("multi-key");
       assertEquals(JSON.parse(result), { user: "admin", pass: "secret" });
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "hashicorp vault: get returns JSON when value is one of several fields (KV v2)",
+  sanitizeResources: false,
+  fn: async () => {
+    const { url, server, secrets } = startMockVaultServer("2");
+    try {
+      const provider = vault.createProvider("test", {
+        address: url,
+        token: "test-token",
+        kvVersion: "2",
+      });
+
+      secrets.set("creds", { value: "s3cret", user: "svc" });
+      const result = await provider.get("creds");
+      assertEquals(JSON.parse(result), { value: "s3cret", user: "svc" });
     } finally {
       await server.shutdown();
     }
@@ -1085,6 +1117,103 @@ Deno.test({
 });
 
 Deno.test({
+  name:
+    "otel: a Vault error echoing the JSON-escaped form of a quoted secret does not leak it",
+  sanitizeResources: false,
+  fn: async () => {
+    // The raw secret is not a substring of the escaped echo, so replacing only
+    // the exact string would leave `\"` in the thrown message.
+    const secret = 'say "hi"';
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    const server = Deno.serve({ port: 0, onListen() {} }, () => {
+      return Response.json(
+        { errors: [`rejected value: ${escaped}`] },
+        { status: 400 },
+      );
+    });
+    const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+
+    try {
+      let thrown: Error | undefined;
+      const spans = await withSpans(async () => {
+        const provider = vault.createProvider("prod-secrets", {
+          address: url,
+          ...OTEL_VAULT_CONFIG,
+        });
+        thrown = await assertRejects(
+          () => provider.put("db/password", secret),
+          Error,
+        );
+      });
+
+      assertEquals(thrown?.message.includes(secret), false);
+      assertEquals(thrown?.message.includes(escaped), false);
+      assertEquals(thrown?.message.includes("[redacted]"), true);
+      for (const s of spans) {
+        assertEquals(
+          spanText(s).includes(secret),
+          false,
+          `secret present in span "${s.name}"`,
+        );
+        assertEquals(
+          spanText(s).includes(escaped),
+          false,
+          `escaped secret present in span "${s.name}"`,
+        );
+      }
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
+  name: "otel: a nested JSON secret field is redacted when Vault echoes it",
+  sanitizeResources: false,
+  fn: async () => {
+    const fieldSecret = "FIELD-LEVEL-CANARY-5e88";
+    const server = Deno.serve({ port: 0, onListen() {} }, async (req) => {
+      const body = await req.json();
+      return Response.json(
+        { errors: [`rejected password: ${body.data.outer.password}`] },
+        { status: 400 },
+      );
+    });
+    const url = `http://localhost:${(server.addr as Deno.NetAddr).port}`;
+
+    try {
+      let thrown: Error | undefined;
+      const spans = await withSpans(async () => {
+        const provider = vault.createProvider("prod-secrets", {
+          address: url,
+          ...OTEL_VAULT_CONFIG,
+        });
+        thrown = await assertRejects(
+          () =>
+            provider.put(
+              "db/creds",
+              JSON.stringify({ outer: { password: fieldSecret } }),
+            ),
+          Error,
+        );
+      });
+
+      assertEquals(thrown?.message.includes(fieldSecret), false);
+      assertEquals(thrown?.message.includes("[redacted]"), true);
+      for (const s of spans) {
+        assertEquals(
+          spanText(s).includes(fieldSecret),
+          false,
+          `secret present in span "${s.name}"`,
+        );
+      }
+    } finally {
+      await server.shutdown();
+    }
+  },
+});
+
+Deno.test({
   name: "otel: a listing cut short by the depth cap is marked truncated",
   sanitizeResources: false,
   fn: async () => {
@@ -1103,12 +1232,16 @@ Deno.test({
           address: url,
           ...OTEL_VAULT_CONFIG,
         });
-        assertEquals(await provider.list(), []);
+        await assertRejects(
+          () => provider.list(),
+          Error,
+          "listing is incomplete because the depth cap (10) was hit",
+        );
       });
 
       const parent = spanNamed(spans, "Vault list");
-      // Without the flag this span would report zero keys and look like an
-      // empty mount rather than a walk that gave up.
+      // Callers see a rejection, not an empty mount. The span still records
+      // that the walk was cut short.
       assertEquals(parent.attributes["vault.truncated"], true);
       assertEquals(parent.attributes["vault.keys_returned"], 0);
       // Ten levels of recursion, ten requests — the cap held.

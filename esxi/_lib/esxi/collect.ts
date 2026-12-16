@@ -25,6 +25,39 @@
 /** Sentinel that opens every section of the remote script's output. */
 export const SECTION = "@@@SWAMP-SECTION@@@";
 
+/**
+ * Characters that must not appear in a datastore name or relative VMX path
+ * before the remote script interpolates them into `abs` / `cat`.
+ *
+ * Quotes, backtick, `$`, and backslash expand in ash; semicolon and newline
+ * split commands; a `..` segment walks off the guest folder.
+ */
+const UNSAFE_VMX_PATH_CHARS = /["'`$\\;\n]/;
+
+/**
+ * True when a datastore name or relative VMX path is safe to interpolate into
+ * the remote ash script. Spaces are allowed. Quotes, backticks, `$`,
+ * backslash, newline, semicolon, and a `..` path segment are not.
+ */
+export function isSafeVmxPathPart(part: string): boolean {
+  if (part.length === 0) return false;
+  if (UNSAFE_VMX_PATH_CHARS.test(part)) return false;
+  for (const segment of part.split("/")) {
+    if (segment === "..") return false;
+  }
+  return true;
+}
+
+/**
+ * True when a vim-cmd `vmPathName` (`[datastore] folder/vm.vmx`) splits into
+ * a datastore and relative path that both pass {@link isSafeVmxPathPart}.
+ */
+export function isSafeVmxPathName(vmPathName: string): boolean {
+  const match = /^\[([^\]]*)\] *(.*)$/.exec(vmPathName);
+  if (!match) return false;
+  return isSafeVmxPathPart(match[1]) && isSafeVmxPathPart(match[2]);
+}
+
 // ---------------------------------------------------------------------------
 // Remote script
 // ---------------------------------------------------------------------------
@@ -32,12 +65,32 @@ export const SECTION = "@@@SWAMP-SECTION@@@";
 /**
  * Build the shell script executed on the ESXi host.
  *
- * Nothing user-supplied is interpolated — `includeDiskDetail` only selects
- * between two constant branches — so the script carries no injection surface.
+ * Nothing caller-supplied is interpolated — `includeDiskDetail` only selects
+ * between two constant branches. Datastore and relative VMX path come from
+ * `vim-cmd` on the host; they are interpolated into `abs` and `cat` only after
+ * {@link isSafeVmxPathPart} (as `okpart`) accepts both.
  */
 export function buildScript(includeDiskDetail: boolean): string {
   return `
 S() { printf '%s %s\\n' '${SECTION}' "$1"; }
+
+# Mirrors isSafeVmxPathPart: reject quotes, backtick, $, backslash, newline,
+# semicolon, or a .. segment. Spaces are allowed.
+okpart() {
+  [ -n "$1" ] || return 1
+  printf '%s' "$1" | grep -Fq '"' && return 1
+  printf '%s' "$1" | grep -Fq "'" && return 1
+  printf '%s' "$1" | grep -Fq '\`' && return 1
+  printf '%s' "$1" | grep -Fq '$' && return 1
+  printf '%s' "$1" | grep -Fq '\\' && return 1
+  printf '%s' "$1" | grep -Fq ';' && return 1
+  stripped=\`printf '%s' "$1" | tr -d '\\n'\`
+  [ "$stripped" = "$1" ] || return 1
+  case "/$1/" in
+    */../*) return 1 ;;
+  esac
+  return 0
+}
 
 S host.hostname
 hostname 2>/dev/null
@@ -78,6 +131,8 @@ for id in $IDS; do
   ds=\`echo "$vmx" | sed -n 's/^\\[\\([^]]*\\)\\].*/\\1/p'\`
   rel=\`echo "$vmx" | sed -n 's/^\\[[^]]*\\] *//p'\`
   [ -n "$ds" ] || continue
+  okpart "$ds" || continue
+  okpart "$rel" || continue
   abs="/vmfs/volumes/$ds/$rel"
   [ -f "$abs" ] || continue
 

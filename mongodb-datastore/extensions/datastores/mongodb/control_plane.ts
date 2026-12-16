@@ -1,4 +1,4 @@
-import { Binary, MongoServerError } from "npm:mongodb@6.17.0";
+import { Binary, MongoServerError } from "npm:mongodb@7.9.0";
 import type { ClientHandle } from "./client.ts";
 import { collectionPrefix, type MongoDatastoreConfig } from "./config.ts";
 

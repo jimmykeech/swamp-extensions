@@ -3,16 +3,27 @@
 Maintainer reference documenting the empirical verification of the extension's
 trace safety properties. This file does not ship with the published extension.
 
-Issue: https://github.com/webframp/swamp-extensions/issues/276
+Issue: https://github.com/webframp/swamp-extensions/issues/276 (historical
+upstream write-up)
+
+The results below are the upstream `@webframp/hashicorp-vault` canary captured
+on swamp `20260725.210408.0-sha.6f10bd42`. They are historical evidence for
+that package, not a probe of this fork. This package's tracer name is
+`@jamesakeech/hashicorp-vault` (`INSTRUMENTATION_NAME` in
+`extensions/vaults/_lib/tracing.ts`) and has not been re-probed on that host
+build.
 
 ## Summary
 
 The hashicorp-vault extension emits OpenTelemetry spans that carry vault name,
 key name, and KV version. It never records secret values, tokens, or request
-bodies. This document verifies that the _runtime environment_ (swamp host +
-Deno) does not independently capture those values via its own instrumentation.
+bodies. This document records that the _runtime environment_ (swamp host +
+Deno) did not independently capture those values via its own instrumentation
+in the upstream canary.
 
 ## Test Environment
+
+Upstream `@webframp/hashicorp-vault` canary (not this fork):
 
 - swamp `20260725.210408.0-sha.6f10bd42`, Deno 2.7.14
 - Mock Vault KV v2 on `127.0.0.1:8299`
@@ -30,14 +41,18 @@ Deno) does not independently capture those values via its own instrumentation.
 
 ### 1. Extension spans export and nest correctly
 
-A span created inside the bundled vault extension exports with its own
-instrumentation scope and parents to the host's span:
+A span created inside the bundled upstream vault extension exported with
+instrumentation scope `@webframp/hashicorp-vault` and parented to the host's
+span:
 
 ```
 swamp                        | swamp.cli               | id=35deb0cd... parent=-
 swamp                        | swamp.vault.put         | id=0096b146... parent=35deb0cd...
 @webframp/hashicorp-vault    | PROBE HashiCorp Vault put| id=b6f0bb8d... parent=0096b146...
 ```
+
+Those captured spans are not this fork's instrumentation scope
+(`@jamesakeech/hashicorp-vault`).
 
 The probe used `tracer.startSpan` (not `startActiveSpan`) and still picked up
 `swamp.vault.put` as its parent. Ambient context propagates into the bundle, so
