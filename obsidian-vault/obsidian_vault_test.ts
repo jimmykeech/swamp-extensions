@@ -273,6 +273,41 @@ Deno.test("list skips hidden folders and non-markdown files", async () => {
   });
 });
 
+Deno.test("delete moves a note into .trash and a second delete is unchanged", async () => {
+  await withVault({ "folder/note.md": "body\n" }, async (root) => {
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const removed = await vaultFiles.delete(vault, "folder/note", false);
+    assertEquals(removed.result, "deleted");
+    assertEquals(removed.path, "folder/note.md");
+    await assertRejects(
+      () => Deno.stat(path.join(root, "folder", "note.md")),
+      Deno.errors.NotFound,
+    );
+    assertEquals(
+      await Deno.readTextFile(path.join(root, ".trash", "folder", "note.md")),
+      "body\n",
+    );
+    const again = await vaultFiles.delete(vault, "folder/note.md", false);
+    assertEquals(again.result, "unchanged");
+  });
+});
+
+Deno.test("permanent delete removes the note", async () => {
+  await withVault({ "note.md": "body\n" }, async (root) => {
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const removed = await vaultFiles.delete(vault, "note.md", true);
+    assertEquals(removed.result, "deleted");
+    await assertRejects(
+      () => Deno.stat(path.join(root, "note.md")),
+      Deno.errors.NotFound,
+    );
+    await assertRejects(
+      () => Deno.stat(path.join(root, ".trash")),
+      Deno.errors.NotFound,
+    );
+  });
+});
+
 Deno.test("append creates, then a repeat append is unchanged", async () => {
   await withVault({}, async (root) => {
     const vault = await vaultFiles.open({ vaultPath: root });

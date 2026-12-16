@@ -111,9 +111,9 @@ const SearchSchema = z.object({
 });
 
 const ChangeSchema = z.object({
-  action: z.enum(["write", "append", "setProperties", "daily"]),
+  action: z.enum(["write", "append", "setProperties", "daily", "delete"]),
   path: z.string(),
-  result: z.enum(["created", "updated", "unchanged"]),
+  result: z.enum(["created", "updated", "unchanged", "deleted"]),
   vaultPath: z.string(),
   fetchedAt: z.string(),
 });
@@ -1431,6 +1431,67 @@ async function dailyNote(
   return await writeNote(vault, relativePath, content, false);
 }
 
+async function trashDirectory(rootReal: string): Promise<string> {
+  const trash = path.join(rootReal, ".trash");
+  try {
+    const info = await Deno.lstat(trash);
+    if (info.isSymlink) {
+      const real = await Deno.realPath(trash);
+      if (!inside(rootReal, real)) {
+        throw new Error("Vault trash follows a symlink outside the vault.");
+      }
+      const realInfo = await Deno.stat(real);
+      if (!realInfo.isDirectory) {
+        throw new Error("Vault trash path is not a directory.");
+      }
+      return real;
+    }
+    if (!info.isDirectory) {
+      throw new Error("Vault trash path is not a directory.");
+    }
+    return trash;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) {
+      await Deno.mkdir(trash);
+      return trash;
+    }
+    throw error;
+  }
+}
+
+async function deleteNote(
+  vault: OpenedVault,
+  file: string,
+  permanent: boolean,
+): Promise<{ path: string; result: "deleted" | "unchanged" }> {
+  const resolved = await resolveInside(vault.rootReal, notePath(file), false);
+  const present = await readPresent(resolved.abs);
+  if (present === null) {
+    return { path: resolved.relativePath, result: "unchanged" };
+  }
+  if (permanent) {
+    await Deno.remove(resolved.abs);
+    return { path: resolved.relativePath, result: "deleted" };
+  }
+  const trash = await trashDirectory(vault.rootReal);
+  const destination = path.join(trash, ...resolved.relativePath.split("/"));
+  await Deno.mkdir(path.dirname(destination), { recursive: true });
+  let target = destination;
+  try {
+    await Deno.lstat(target);
+    const stamp = new Date().toISOString().replaceAll(":", "-");
+    const extension = path.posix.extname(resolved.relativePath);
+    const stem = extension
+      ? destination.slice(0, -extension.length)
+      : destination;
+    target = `${stem} ${stamp}${extension}`;
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
+  }
+  await Deno.rename(resolved.abs, target);
+  return { path: resolved.relativePath, result: "deleted" };
+}
+
 async function vaultExists(vaultPath: string): Promise<boolean> {
   try {
     const info = await Deno.stat(vaultPath);
@@ -1459,6 +1520,7 @@ export const vaultFiles = {
   search: searchNotes,
   setProperties: setNoteProperties,
   daily: dailyNote,
+  delete: deleteNote,
   formatDaily,
   applyProperties,
 };
@@ -1498,7 +1560,7 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.7",
+  version: "2026.12.16.8",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -1532,6 +1594,12 @@ export const behavior = {
       toVersion: "2026.12.16.7",
       description:
         "Page notes in path order after the full vault scan. No schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.8",
+      description:
+        "Move a deleted note into the vault trash. No schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1858,6 +1926,43 @@ export const behavior = {
         return {
           dataHandles: await writeNoteResult(ctx, vault, written, "daily"),
         };
+      },
+    },
+    delete: {
+      description:
+        "Move a note into the vault .trash folder. Pass permanent to remove the file. A missing note is left unchanged.",
+      arguments: z.object({
+        ...TargetFields,
+        file: z.string().min(1).describe("Note path relative to the vault."),
+        permanent: z.boolean().default(false).describe(
+          "Remove the file instead of moving it to .trash.",
+        ),
+      }),
+      execute: async (
+        args: Target & { file: string; permanent?: boolean },
+        ctx: Ctx,
+      ) => {
+        const vault = await openVault(targetFrom(args, ctx));
+        const removed = await deleteNote(
+          vault,
+          args.file,
+          args.permanent ?? false,
+        );
+        const key = instanceKey(removed.path);
+        await ctx.deleteResource?.(`note-${key}`);
+        const fetchedAt = new Date().toISOString();
+        const handle = await ctx.writeResource("change", `change-${key}`, {
+          action: "delete",
+          path: removed.path,
+          result: removed.result,
+          vaultPath: vault.path,
+          fetchedAt,
+        });
+        ctx.logger?.info("delete {path}: {result}", {
+          path: removed.path,
+          result: removed.result,
+        });
+        return { dataHandles: [handle] };
       },
     },
   },

@@ -77,6 +77,13 @@ swamp behavior run obsidian-vault setProperties \
   --json
 ```
 
+`delete` moves a note into the vault `.trash` folder, keeping its folder path.
+Pass `permanent` to remove the file. A missing note is left unchanged.
+
+```sh
+swamp behavior run obsidian-vault delete --input file=Projects/plan.md --json
+```
+
 `daily` records the daily note. The folder and file name come from
 `.obsidian/daily-notes.json` unless the behavior's daily settings override them.
 `create` adds the note when it is missing, copying the configured template when
