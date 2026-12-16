@@ -4,7 +4,7 @@ Read and write long-term memory on an [OpenViking](https://docs.openviking.ai) s
 
 Recall assembles an injection-ready block from the memory context type. Search returns ranked hits. List and read inspect the memories tree. Remember writes one `.md` or `.txt` file under `viking://~/memories` and waits until OpenViking has indexed it. Record, commit, and extraction are the other path: append a short conversation, archive it, then poll the task that extracts profile, preference, entity, and event memories.
 
-The API key is a vault reference. Paths passed to remember, forget, list, search, and read must stay under the memories tree. The memories root itself cannot be deleted. Context-mode recall does not send a target URI, because OpenViking rejects that combination.
+The API key is a vault reference. Paths passed to remember, forget, list, search, and read must stay under the memories tree. A file name may contain spaces. `..` is still rejected. The memories root itself cannot be deleted. Context-mode recall does not send a target URI, because OpenViking rejects that combination.
 
 ## Install
 

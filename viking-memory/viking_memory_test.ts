@@ -289,8 +289,36 @@ Deno.test("remember waits for indexing and rejects paths outside memories", asyn
   assertEquals(written.data.vectorStatus, "complete");
   assertEquals(written.data.writtenBytes, 19);
 
+  const spaced = createModelTestContext({ globalArgs: GLOBAL });
+  await withFetch((seen) => {
+    const body = seen.body as Record<string, unknown>;
+    assertEquals(body.uri, "viking://~/memories/events/japan trip.md");
+    return ok({
+      uri: "viking://user/me/memories/events/japan trip.md",
+      mode: "replace",
+      written_bytes: 4,
+      content_updated: true,
+      semantic_status: "complete",
+      vector_status: "complete",
+    });
+  }, async () => {
+    await methods.remember.execute({
+      path: "events/japan trip.md",
+      content: "Trip",
+    }, spaced.context);
+  });
+  assertEquals(
+    spaced.getWrittenResources()[0].data.uri,
+    "viking://user/me/memories/events/japan trip.md",
+  );
+
   await assertRejects(
     () => methods.remember.execute({ path: "../secrets.md", content: "no" }, context),
+    Error,
+    "memories",
+  );
+  await assertRejects(
+    () => methods.remember.execute({ path: "events/ /note.md", content: "no" }, context),
     Error,
     "memories",
   );

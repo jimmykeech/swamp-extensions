@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jamesakeech/viking-memory"
-version: "2026.12.16.3"
+version: "2026.12.16.4"
 license: MIT
 description: "Read and write long-term memory on an OpenViking server. Recall assembles a memory block, search and list inspect the memories tree, remember stores a markdown file, and commit extracts memories from a conversation. The API key is read from a vault."
 

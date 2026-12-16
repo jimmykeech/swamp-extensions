@@ -398,8 +398,9 @@ function instanceKey(prefix: string, value: string): string {
 }
 
 function safeSegment(part: string): boolean {
-  return part !== "." && part !== ".." &&
-    /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(part);
+  if (part !== part.trim() || part === "." || part === "..") return false;
+  if (part.includes("\\") || part.includes("\0")) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9_. -]*$/.test(part);
 }
 
 /**
@@ -444,7 +445,7 @@ function resolveMemoryUri(
   }
   if (options.file && !/\.(md|txt)$/i.test(uri)) {
     throw new Error(
-      "Memory files must end in .md or .txt, for example events/2026/japan.md.",
+      "Memory files must end in .md or .txt, for example events/2026/japan trip.md.",
     );
   }
   return uri;
@@ -1114,7 +1115,7 @@ async function extraction(args: ExtractionArgsType, ctx: MethodContext) {
 /** OpenViking memory behavior. */
 export const behavior = {
   type: "@jamesakeech/viking-memory",
-  version: "2026.12.16.3",
+  version: "2026.12.16.4",
   upgrades: [{
     toVersion: "2026.12.16.2",
     description:
@@ -1124,6 +1125,11 @@ export const behavior = {
     toVersion: "2026.12.16.3",
     description:
       "Recall honors limit unless purpose is set. Global arguments are unchanged.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.4",
+    description:
+      "Allow spaces in memory file names. Global arguments are unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: GlobalArgsSchema,
