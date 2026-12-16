@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jamesakeech/obsidian-vault"
+version: "2026.12.16.9"
+license: MIT
+description: "Read and update notes in a local Obsidian vault. Lists registered vaults, then lists, reads, searches, and writes Markdown notes in the vault folder."
+
+repository: https://github.com/jimmykeech/swamp-extensions
+
+paths:
+  base: manifest
+
+additionalFiles:
+  - README.md
+  - LICENSE.md
+
+behaviors:
+  - obsidian_vault.ts
+
+platforms: []
+
+labels:
+  - obsidian
+  - notes
+  - markdown
+  - vault
