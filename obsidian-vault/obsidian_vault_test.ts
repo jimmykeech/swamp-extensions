@@ -312,6 +312,23 @@ Deno.test("setProperties keeps the last duplicate frontmatter key", async () => 
   });
 });
 
+Deno.test("a blank line inside a frontmatter list stays in the list", async () => {
+  const note = "---\ntags:\n  - a\n\n  - b\n---\nBody\n";
+  await withVault({ "note.md": note }, async (root) => {
+    const vault = await vaultFiles.open({ vaultPath: root });
+    const read = await vaultFiles.read(vault, "note.md");
+    assertEquals(
+      read.properties.find((property) => property.key === "tags")?.json,
+      JSON.stringify(["a", "b"]),
+    );
+    const updated = await vaultFiles.setProperties(vault, "note.md", {
+      title: "Listed",
+    });
+    assertStringIncludes(updated.note.content, "- a");
+    assertStringIncludes(updated.note.content, "- b");
+  });
+});
+
 Deno.test("a list of mappings stays nested", async () => {
   const note = "---\npeople:\n  - name: Ada\n---\nBody\n";
   await withVault({ "note.md": note }, async (root) => {

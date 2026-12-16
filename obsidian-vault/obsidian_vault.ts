@@ -582,7 +582,15 @@ function findBlocks(lines: string[]): Block[] {
     let end = i + 1;
     while (end < lines.length) {
       const line = lines[end];
-      if (line.trim() === "") break;
+      if (line.trim() === "") {
+        let look = end + 1;
+        while (look < lines.length && lines[look].trim() === "") look++;
+        if (look < lines.length && /^\s/.test(lines[look])) {
+          end = look;
+          continue;
+        }
+        break;
+      }
       if (/^[A-Za-z_][\w-]+:/.test(line)) break;
       if (/^\s/.test(line)) {
         end++;
@@ -1423,7 +1431,7 @@ async function stored(ctx: Ctx, spec: string): Promise<StoredRow[]> {
  */
 export const behavior = {
   type: "@jamesakeech/obsidian-vault",
-  version: "2026.12.16.3",
+  version: "2026.12.16.4",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -1434,6 +1442,12 @@ export const behavior = {
     {
       toVersion: "2026.12.16.3",
       description: "Use the last duplicate frontmatter key. No schema changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.4",
+      description:
+        "Keep blank lines inside frontmatter lists. No schema changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
