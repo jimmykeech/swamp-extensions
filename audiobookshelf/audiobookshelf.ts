@@ -122,6 +122,7 @@ const StatsSchema = z.object({
   todaySeconds: z.number(),
   days: z.array(DailyListeningSchema),
   topItems: z.array(TopItemSchema),
+  truncated: z.boolean(),
   fetchedAt: z.iso.datetime(),
 });
 
@@ -343,7 +344,7 @@ async function listLibraryItems(
 /** Model definition for monitoring an Audiobookshelf server. */
 export const model = {
   type: "@jamesakeech/audiobookshelf",
-  version: "2026.12.16.3",
+  version: "2026.12.16.4",
   upgrades: [
     {
       toVersion: "2026.12.16.1",
@@ -358,6 +359,12 @@ export const model = {
     {
       toVersion: "2026.12.16.3",
       description: "listening-session device includes the browser name",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.4",
+      description:
+        "listening stats record whether the top-10 item list was cut",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -647,7 +654,7 @@ export const model = {
     },
     stats: {
       description:
-        "Capture aggregate listening statistics (total time, daily breakdown, top items) for the API key's user",
+        "Capture aggregate listening statistics (total time, daily breakdown, top 10 items) for the API key's user; truncated means more items existed",
       arguments: z.object({}),
       execute: async (
         _args: Record<string, never>,
@@ -664,15 +671,17 @@ export const model = {
         const days = Object.entries(raw.days ?? {})
           .map(([date, seconds]) => ({ date, seconds }))
           .sort((a, b) => a.date.localeCompare(b.date));
-        const topItems = Object.entries(raw.items ?? {})
+        const sortedItems = Object.entries(raw.items ?? {})
           .map(([itemId, v]) => ({ itemId, seconds: v.timeListening ?? 0 }))
-          .sort((a, b) => b.seconds - a.seconds)
-          .slice(0, 10);
+          .sort((a, b) => b.seconds - a.seconds);
+        const truncated = sortedItems.length > 10;
+        const topItems = sortedItems.slice(0, 10);
         const record: z.infer<typeof StatsSchema> = {
           totalTimeSeconds: raw.totalTime ?? 0,
           todaySeconds: raw.today ?? 0,
           days,
           topItems,
+          truncated,
           fetchedAt,
         };
         const handle = await ctx.writeResource("stats", "current", record);

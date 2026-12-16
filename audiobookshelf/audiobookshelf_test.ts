@@ -405,6 +405,33 @@ Deno.test("stats: aggregates totals, sorted days, and top items", async () => {
   assertEquals(days[1].date, "2026-07-02");
   // deno-lint-ignore no-explicit-any
   const topItems = written[0].data.topItems as any;
+  assertEquals(topItems.length, 2);
   assertEquals(topItems[0].itemId, "item_2");
   assertEquals(topItems[0].seconds, 9000);
+  assertEquals(written[0].data.truncated, false);
+});
+
+Deno.test("stats: caps topItems at 10 and marks truncated when more items exist", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const items: Record<string, { timeListening: number }> = {};
+  for (let i = 1; i <= 11; i++) {
+    items[`item_${i}`] = { timeListening: i * 100 };
+  }
+  await withFetch(() => ({
+    body: {
+      totalTime: 6600,
+      today: 0,
+      days: {},
+      items,
+    },
+  }), async () => {
+    await methods.stats.execute({}, context);
+  });
+  const written = getWrittenResources();
+  // deno-lint-ignore no-explicit-any
+  const topItems = written[0].data.topItems as any;
+  assertEquals(topItems.length, 10);
+  assertEquals(written[0].data.truncated, true);
 });
