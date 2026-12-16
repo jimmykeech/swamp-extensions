@@ -183,11 +183,16 @@ async function listApps(ctx: ExecContext): Promise<RawApp[]> {
 /** Model definition for discovering and monitoring all apps in a Fly org. */
 export const model = {
   type: "@jamesakeech/fly/org",
-  version: "2026.12.16.3",
+  version: "2026.12.16.4",
   upgrades: [{
     toVersion: "2026.12.16.3",
     description:
       "A full list removes volumes, snapshots, machine events, and org apps that are gone. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.4",
+    description:
+      "The README stores the Fly token from a shell variable and a vault expression. Global arguments unchanged.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,

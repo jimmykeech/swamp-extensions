@@ -18,15 +18,15 @@ and write access for snapshot creation.
 
 ```sh
 swamp vault create local_encryption fly
-swamp vault put fly FLY_API_TOKEN="<your-api-token>"
+swamp vault put fly FLY_API_TOKEN -- "$FLY_API_TOKEN"
 
 swamp model create @jamesakeech/fly/org fly-org \
   --global-arg orgSlug=personal \
-  --global-arg "apiToken=\${{ vault.get('fly', 'FLY_API_TOKEN') }}"
+  --global-arg "apiToken=${{ vault.get('fly', 'FLY_API_TOKEN') }}"
 
 swamp model create @jamesakeech/fly/app fly-app \
   --global-arg appName=my-app \
-  --global-arg "apiToken=\${{ vault.get('fly', 'FLY_API_TOKEN') }}"
+  --global-arg "apiToken=${{ vault.get('fly', 'FLY_API_TOKEN') }}"
 
 swamp model method run fly-org status
 swamp model method run fly-app volumes
