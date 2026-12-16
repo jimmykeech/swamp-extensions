@@ -57,7 +57,7 @@ plus one `vm` resource per guest. Optional method inputs:
 
 | Input               | Default    | Effect                                                                           |
 | ------------------- | ---------- | -------------------------------------------------------------------------------- |
-| `vmNames`           | All guests | Emit only matching guests. Host totals still cover all guests.                   |
+| `vmNames`           | All guests | Warn when a requested name is absent. Every guest is still written.              |
 | `includeDiskDetail` | `true`     | Read VMDK descriptors and measure guest folders. Disable to speed up collection. |
 
 Each VM record includes:

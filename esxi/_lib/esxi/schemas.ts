@@ -267,10 +267,10 @@ export const VmSchema = z.object({
   guestOsName: z.string().optional(),
   /** Virtual hardware version — caps which Proxmox machine types work. */
   hardwareVersion: z.string().optional(),
-  /** `bios` or `efi`. Mismatching this on the target is the classic no-boot. */
+  /** `bios` or `efi`. Unset when the vmx was empty or unreadable. */
   firmware: z.string().optional(),
-  /** True when the guest boots UEFI with Secure Boot enforced. */
-  secureBoot: z.boolean().default(false),
+  /** True when the guest boots UEFI with Secure Boot enforced. Unset when unread. */
+  secureBoot: z.boolean().optional(),
   numVcpus: z.number().optional(),
   coresPerSocket: z.number().optional(),
   memoryMib: z.number().optional(),
@@ -362,9 +362,26 @@ export const HostSchema = z.object({
   cpuCores: z.number().optional(),
   cpuThreads: z.number().optional(),
   memoryBytes: z.number().optional(),
-  datastores: z.array(DatastoreSchema).default([]),
-  portGroups: z.array(z.string()).default([]),
-  physicalNics: z.array(PhysicalNicSchema).default([]),
+  /**
+   * Datastores from `esxcli storage filesystem list`. Null when that section
+   * failed; `[]` means the host reported none.
+   */
+  datastores: z.array(DatastoreSchema).nullable(),
+  /**
+   * Standard-switch port groups. Null when that section failed; `[]` means
+   * the host reported none.
+   */
+  portGroups: z.array(z.string()).nullable(),
+  /**
+   * Physical uplinks. Null when that section failed; `[]` means the host
+   * reported none.
+   */
+  physicalNics: z.array(PhysicalNicSchema).nullable(),
+  /**
+   * One message per esxcli section that produced no parseable output, so a
+   * failed collection is stored as a diagnostic rather than an empty list.
+   */
+  esxcliDiagnostics: z.array(z.string()).default([]),
   /** Guests registered on the host at collection time. */
   vmCount: z.number(),
   poweredOnCount: z.number(),
@@ -384,8 +401,9 @@ export type Host = z.infer<typeof HostSchema>;
 
 export const InventoryArgsSchema = z.object({
   /**
-   * Restrict collection to these guest names. Empty means every registered
-   * guest — the default, because a decommissioning plan needs all of them.
+   * Names that must exist on the host. Missing names are warned; every
+   * registered guest is still written, because host totals include them.
+   * Empty means no name check.
    */
   vmNames: z.array(safeArg("vmNames").min(1)).default([]),
   /**

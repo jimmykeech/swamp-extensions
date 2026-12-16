@@ -242,9 +242,12 @@ export function assembleVm(
   const summary = sections.get(`vm.${vmid}.summary`) ?? "";
   const vmxPath = sections.get(`vm.${vmid}.vmxpath`) || undefined;
   const vmx = parseVmx(sections.get(`vm.${vmid}.vmx`));
+  const vmxEmpty = Object.keys(vmx).length === 0;
   const warnings: string[] = [];
 
-  if (vmxPath === undefined) {
+  // A missing path and a failed `cat` (empty body) look the same downstream:
+  // no hardware keys. Warn for both rather than inventing BIOS / 1 vCPU.
+  if (vmxPath === undefined || vmxEmpty) {
     warnings.push(
       "vmx could not be located or read — hardware detail is incomplete",
     );
@@ -310,8 +313,12 @@ export function assembleVm(
         "decision, it is not a copyable file",
     );
   }
-  const firmware = (vmx["firmware"] ?? "bios").toLowerCase();
-  const secureBoot = vmxBool(vmx["uefi.secureboot.enabled"]);
+  const firmware = vmxEmpty
+    ? undefined
+    : (vmx["firmware"] ?? "bios").toLowerCase();
+  const secureBoot = vmxEmpty
+    ? undefined
+    : vmxBool(vmx["uefi.secureboot.enabled"]);
   if (secureBoot) {
     warnings.push(
       "Secure Boot is enforced — the target must present a matching UEFI " +
@@ -361,7 +368,7 @@ export function assembleVm(
     hardwareVersion: vmx["virtualhw.version"],
     firmware,
     secureBoot,
-    numVcpus: num(vmx["numvcpus"]) ?? 1,
+    numVcpus: vmxEmpty ? undefined : (num(vmx["numvcpus"]) ?? 1),
     coresPerSocket: num(vmx["cpuid.corespersocket"]),
     memoryMib: num(vmx["memsize"]),
     biosUuid: vmx["uuid.bios"],
@@ -392,12 +399,26 @@ export function assembleVm(
 // Host assembly
 // ---------------------------------------------------------------------------
 
-/** Every record an esxcli section produced. */
+/**
+ * True when a section is missing, empty, or error text rather than esxcli XML.
+ *
+ * A successful empty list still looks like XML (`<output>` / `<?xml>`), so it
+ * is not a failure even when it parses to zero records.
+ */
+function esxcliSectionFailed(text: string | undefined): boolean {
+  if (text === undefined || text.trim() === "") return true;
+  if (parseEsxcliXml(text).length > 0) return false;
+  return !/<output\b/i.test(text) && !/<\?xml\b/i.test(text);
+}
+
+/** Every record an esxcli section produced, or null when the section failed. */
 function esxcliRecords(
   sections: Map<string, string>,
   name: string,
-): Record<string, unknown>[] {
-  return parseEsxcliXml(sections.get(name));
+): Record<string, unknown>[] | null {
+  const text = sections.get(name);
+  if (esxcliSectionFailed(text)) return null;
+  return parseEsxcliXml(text);
 }
 
 /** The single record a `get` command produces. */
@@ -405,7 +426,7 @@ function esxcliOne(
   sections: Map<string, string>,
   name: string,
 ): Record<string, unknown> | undefined {
-  return esxcliRecords(sections, name)[0];
+  return esxcliRecords(sections, name)?.[0];
 }
 
 /**
@@ -448,7 +469,8 @@ export function assembleHost(
   const cpu = esxcliOne(sections, "host.cpu");
   const memory = esxcliOne(sections, "host.memory");
 
-  const datastores = esxcliRecords(sections, "host.filesystems")
+  const datastoreRecords = esxcliRecords(sections, "host.filesystems");
+  const datastores = datastoreRecords === null ? null : datastoreRecords
     .map((o) => ({
       name: str(o, "Volume Name", "VolumeName", "Mount Point") ?? "unknown",
       type: str(o, "Type"),
@@ -459,11 +481,13 @@ export function assembleHost(
     }))
     .filter((d) => d.name !== "unknown");
 
-  const portGroups = esxcliRecords(sections, "host.portgroups")
+  const portGroupRecords = esxcliRecords(sections, "host.portgroups");
+  const portGroups = portGroupRecords === null ? null : portGroupRecords
     .map((o) => str(o, "Name"))
     .filter((n): n is string => n !== undefined);
 
-  const physicalNics = esxcliRecords(sections, "host.nics")
+  const nicRecords = esxcliRecords(sections, "host.nics");
+  const physicalNics = nicRecords === null ? null : nicRecords
     .map((o) => ({
       name: str(o, "Name") ?? "unknown",
       macAddress: str(o, "MAC Address", "MACAddress"),
@@ -494,6 +518,7 @@ export function assembleHost(
     datastores,
     portGroups,
     physicalNics,
+    esxcliDiagnostics: esxcliDiagnostics(sections),
     vmCount: vms.length,
     poweredOnCount: vms.filter((v) => v.powerState === "poweredOn").length,
     totalVcpus: vms.reduce((s, v) => s + (v.numVcpus ?? 0), 0),
@@ -527,13 +552,12 @@ export function esxcliDiagnostics(sections: Map<string, string>): string[] {
   const out: string[] = [];
   for (const name of ESXCLI_SECTIONS) {
     const text = sections.get(name);
-    if (text === undefined || text === "") {
+    if (!esxcliSectionFailed(text)) continue;
+    if (text === undefined || text.trim() === "") {
       out.push(`${name}: no output`);
       continue;
     }
-    if (parseEsxcliXml(text).length === 0) {
-      out.push(`${name}: ${text.replace(/\s+/g, " ").trim().slice(0, 160)}`);
-    }
+    out.push(`${name}: ${text.replace(/\s+/g, " ").trim().slice(0, 160)}`);
   }
   return out;
 }
