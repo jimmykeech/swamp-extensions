@@ -143,16 +143,22 @@ Deno.test("libraries: throws on API error and writes nothing", async () => {
   assertEquals(getWrittenResources().length, 0);
 });
 
-Deno.test("items: fans out across libraries and normalizes metadata", async () => {
+Deno.test("items: fans out across libraries and normalizes full metadata", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
+  const itemUrls: string[] = [];
   await withFetch((url) => {
-    if (url.includes("/items")) return { body: { results: [ITEM] } };
+    if (url.includes("/items")) {
+      itemUrls.push(url);
+      return { body: { results: [ITEM] } };
+    }
     return { body: { libraries: [LIBRARY] } };
   }, async () => {
     await methods.items.execute({}, context);
   });
+  assertEquals(itemUrls.length, 1);
+  assertEquals(itemUrls[0].includes("minified="), false);
   const written = getWrittenResources();
   assertEquals(written.length, 1);
   assertEquals(written[0].specName, "item");
@@ -165,6 +171,7 @@ Deno.test("items: fans out across libraries and normalizes metadata", async () =
   assertEquals(written[0].data.coverPath, "/metadata/items/item_1/cover.jpg");
   assertEquals(written[0].data.isbn, "9780593135204");
   assertEquals(written[0].data.asin, "B08G9PRS1K");
+  assertEquals(written[0].data.truncated, false);
 });
 
 Deno.test("items: falls back to singular author/narrator/series fields", async () => {
@@ -195,7 +202,52 @@ Deno.test("items: falls back to singular author/narrator/series fields", async (
   assertEquals(d.series, ["Solo Series"]);
 });
 
-Deno.test("items: skips a library that fails and keeps items from the others", async () => {
+Deno.test("items: pages until the server total is covered", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const page2 = { ...ITEM, id: "item_2" };
+  const itemUrls: string[] = [];
+  await withFetch((url) => {
+    if (url.includes("/items")) {
+      itemUrls.push(url);
+      if (url.includes("page=1")) {
+        return { body: { results: [page2], total: 2 } };
+      }
+      return { body: { results: [ITEM], total: 2 } };
+    }
+    return { body: { libraries: [LIBRARY] } };
+  }, async () => {
+    await methods.items.execute({}, context);
+  });
+  assertEquals(itemUrls[0].includes("minified="), false);
+  assertEquals(itemUrls.some((u) => u.includes("page=1")), true);
+  const written = getWrittenResources();
+  assertEquals(written.map((r) => r.name), ["item_1", "item_2"]);
+  assertEquals(written.every((r) => r.data.truncated === false), true);
+});
+
+Deno.test("items: marks truncated when paging stops short of total", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  await withFetch((url) => {
+    if (url.includes("/items")) {
+      if (url.includes("page=")) {
+        return { body: { results: [], total: 3 } };
+      }
+      return { body: { results: [ITEM], total: 3 } };
+    }
+    return { body: { libraries: [LIBRARY] } };
+  }, async () => {
+    await methods.items.execute({}, context);
+  });
+  const written = getWrittenResources();
+  assertEquals(written.length, 1);
+  assertEquals(written[0].data.truncated, true);
+});
+
+Deno.test("items: throws when a library fails and keeps items from the others", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
@@ -208,7 +260,11 @@ Deno.test("items: skips a library that fails and keeps items from the others", a
     if (url.includes("/items")) return { body: { results: [ITEM] } };
     return { body: { libraries: [okLib, badLib] } };
   }, async () => {
-    await methods.items.execute({}, context);
+    await assertRejects(
+      () => methods.items.execute({}, context),
+      Error,
+      "lib_bad",
+    );
   });
   const written = getWrittenResources();
   assertEquals(written.length, 1);
@@ -226,7 +282,7 @@ Deno.test("items: throws when every library fails and writes nothing", async () 
     await assertRejects(
       () => methods.items.execute({}, context),
       Error,
-      "Failed to fetch items from all",
+      "Failed to fetch items from librar(y/ies): lib_1",
     );
   });
   assertEquals(getWrittenResources().length, 0);
@@ -272,6 +328,41 @@ Deno.test("sessions: requests the given limit and maps device info", async () =>
   assertEquals(written[0].data.truncated, false);
 });
 
+Deno.test("sessions: maps browserName into device when clientName is empty", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const browserSession = {
+    ...SESSION,
+    id: "sess_ff",
+    deviceInfo: {
+      browserName: "Firefox",
+      osName: "Linux",
+    },
+  };
+  const browserVersionSession = {
+    ...SESSION,
+    id: "sess_ff_ver",
+    deviceInfo: {
+      browserName: "Firefox",
+      browserVersion: "131.0",
+      osName: "Linux",
+    },
+  };
+  await withFetch(
+    () => ({
+      body: { sessions: [browserSession, browserVersionSession], total: 2 },
+    }),
+    async () => {
+      await methods.sessions.execute({ limit: 50 }, context);
+    },
+  );
+  const written = getWrittenResources();
+  assertEquals(written.length, 2);
+  assertEquals(written[0].data.device, "Firefox / Linux");
+  assertEquals(written[1].data.device, "Firefox 131.0 / Linux");
+});
+
 Deno.test("sessions: marks truncated when the server reports more than the limit fetched", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
@@ -314,6 +405,33 @@ Deno.test("stats: aggregates totals, sorted days, and top items", async () => {
   assertEquals(days[1].date, "2026-07-02");
   // deno-lint-ignore no-explicit-any
   const topItems = written[0].data.topItems as any;
+  assertEquals(topItems.length, 2);
   assertEquals(topItems[0].itemId, "item_2");
   assertEquals(topItems[0].seconds, 9000);
+  assertEquals(written[0].data.truncated, false);
+});
+
+Deno.test("stats: caps topItems at 10 and marks truncated when more items exist", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  const items: Record<string, { timeListening: number }> = {};
+  for (let i = 1; i <= 11; i++) {
+    items[`item_${i}`] = { timeListening: i * 100 };
+  }
+  await withFetch(() => ({
+    body: {
+      totalTime: 6600,
+      today: 0,
+      days: {},
+      items,
+    },
+  }), async () => {
+    await methods.stats.execute({}, context);
+  });
+  const written = getWrittenResources();
+  // deno-lint-ignore no-explicit-any
+  const topItems = written[0].data.topItems as any;
+  assertEquals(topItems.length, 10);
+  assertEquals(written[0].data.truncated, true);
 });

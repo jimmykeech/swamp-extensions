@@ -16,11 +16,11 @@ Create an Audiobookshelf API key and store it in a swamp vault. The sensitive
 
 ```sh
 swamp vault create local_encryption audiobookshelf
-swamp vault put audiobookshelf ABS_API_KEY="<your-api-key>"
+swamp vault put audiobookshelf ABS_API_KEY -- "$ABS_API_KEY"
 
 swamp model create @jamesakeech/audiobookshelf abs \
   --global-arg baseUrl=https://abs.example.com \
-  --global-arg "apiKey=\${{ vault.get('audiobookshelf', 'ABS_API_KEY') }}"
+  --global-arg "apiKey=${{ vault.get('audiobookshelf', 'ABS_API_KEY') }}"
 
 swamp model method run abs libraries
 swamp model method run abs sessions --input limit=100
@@ -34,15 +34,22 @@ slash.
 | Method      | Result                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------- |
 | `libraries` | Accessible libraries, media types, providers, and folder counts.                        |
-| `items`     | Audiobooks and podcasts across accessible libraries, with metadata, duration, and size. |
+| `items`     | Audiobooks and podcasts across accessible libraries, with full metadata, duration, and size. |
 | `progress`  | In-progress and finished items for the API key's user.                                  |
 | `sessions`  | Recent listening sessions for that user; `limit` defaults to 50, maximum 500.           |
-| `stats`     | Total listening time, daily totals, and top items for that user.                        |
+| `stats`     | Total listening time, daily totals, and top 10 items for that user.                     |
+
+`items` requests full library-item metadata (not the minified payload) and pages
+until the server's `total` is covered. Each item has `truncated: true` when a
+library listing stopped short of that total.
 
 `sessions` fetches one page, most recent first. Each record has
 `truncated: true` when more sessions exist than were fetched. Increase `limit`
-to fetch more, up to 500. Library access and listening activity follow the API
-key's permissions and user identity.
+to fetch more, up to 500.
+
+`stats` keeps at most 10 top items. `truncated: true` means more items existed.
+Library access and listening activity follow the API key's permissions and user
+identity.
 
 ## License
 
