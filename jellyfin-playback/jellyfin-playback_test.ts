@@ -28,13 +28,13 @@ type RouteResult = { status?: number; body?: unknown };
 
 /** Install a fetch stub that routes by URL for the duration of `fn`. */
 async function withFetch(
-  router: (url: string) => RouteResult,
+  router: (url: string, init?: RequestInit) => RouteResult,
   fn: () => Promise<void>,
 ): Promise<void> {
   const original = globalThis.fetch;
-  globalThis.fetch = (input: string | URL | Request) => {
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
-    const { status = 200, body = {} } = router(url);
+    const { status = 200, body = {} } = router(url, init);
     const payload = typeof body === "string" ? body : JSON.stringify(body);
     return Promise.resolve(
       new Response(payload, {
@@ -104,6 +104,13 @@ const PLAYED_EPISODE = {
     LastPlayedDate: new Date().toISOString(),
     PlayCount: 1,
   },
+};
+
+const PLAYED_EPISODE_2 = {
+  ...PLAYED_EPISODE,
+  Id: "e2",
+  Name: "Mhysa",
+  IndexNumber: 10,
 };
 
 // The parent series item returned by the series-provider lookup for PLAYED_EPISODE.
@@ -221,6 +228,64 @@ Deno.test("watch_history: resolves an episode's series ids + season/episode numb
   assertEquals(w.episodeNumber, 9);
 });
 
+Deno.test("watch_history: does not cache a non-ok series lookup so a later episode retries", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  let seriesLookups = 0;
+  await withFetch((url) => {
+    if (url.includes("ids=got")) {
+      seriesLookups++;
+      if (seriesLookups === 1) return { status: 500, body: "boom" };
+      return { body: { Items: [SERIES_ITEM] } };
+    }
+    if (url.includes("/Users/")) {
+      return {
+        body: { Items: [PLAYED_EPISODE, PLAYED_EPISODE_2], TotalRecordCount: 2 },
+      };
+    }
+    return { body: USERS };
+  }, async () => {
+    await methods.watch_history.execute({ days: 30 }, context);
+  });
+  assertEquals(seriesLookups, 2);
+  const written = getWrittenResources();
+  assertEquals(written.length, 2);
+  assertEquals(written[0].data.seriesImdbId, null);
+  assertEquals(written[0].data.seriesTmdbId, null);
+  assertEquals(written[1].data.seriesImdbId, "tt0944947");
+  assertEquals(written[1].data.seriesTmdbId, "1399");
+  assertEquals(written[1].data.seriesTvdbId, "121361");
+});
+
+Deno.test("watch_history: does not cache a thrown series lookup so a later episode retries", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: GLOBAL,
+  });
+  let seriesLookups = 0;
+  await withFetch((url) => {
+    if (url.includes("ids=got")) {
+      seriesLookups++;
+      if (seriesLookups === 1) throw new Error("network");
+      return { body: { Items: [SERIES_ITEM] } };
+    }
+    if (url.includes("/Users/")) {
+      return {
+        body: { Items: [PLAYED_EPISODE, PLAYED_EPISODE_2], TotalRecordCount: 2 },
+      };
+    }
+    return { body: USERS };
+  }, async () => {
+    await methods.watch_history.execute({ days: 30 }, context);
+  });
+  assertEquals(seriesLookups, 2);
+  const written = getWrittenResources();
+  assertEquals(written.length, 2);
+  assertEquals(written[0].data.seriesImdbId, null);
+  assertEquals(written[1].data.seriesImdbId, "tt0944947");
+  assertEquals(written[1].data.seriesTmdbId, "1399");
+});
+
 Deno.test("watch_history: skips items whose last play is older than the cutoff", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
@@ -256,14 +321,22 @@ Deno.test("playback_sessions: writes one playbackSession per event, parses serie
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: GLOBAL,
   });
-  await withFetch((url) => {
+  let sql = "";
+  await withFetch((url, init) => {
     if (isQuery(url)) {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      sql = String(body.CustomQueryString ?? "");
       return { body: { columns: PB_COLUMNS, results: [PB_ROW] } };
     }
     return { body: [{ Id: "u1", Name: "jamesk" }] };
   }, async () => {
     await methods.playback_sessions.execute({ days: 30, limit: 5000 }, context);
   });
+  assertEquals(
+    sql.includes("datetime('now', 'localtime', '-30 days')"),
+    true,
+  );
+  assertEquals(sql.includes("LIMIT 5000"), true);
   const written = getWrittenResources();
   assertEquals(written.length, 1);
   assertEquals(written[0].specName, "playbackSession");

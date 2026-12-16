@@ -253,23 +253,26 @@ export const extension = {
           async function getSeriesProviders(seriesId: string) {
             const cached = seriesProviders.get(seriesId);
             if (cached) return cached;
-            let result = emptyProviders;
             try {
               const p = new URLSearchParams({
                 ids: seriesId,
                 Fields: "ProviderIds",
               });
               const resp = await fetch(`${url}/Items?${p}`, { headers: hdrs });
-              if (resp.ok) {
-                const d = await resp.json();
-                const series = (d.Items ?? [])[0];
-                if (series) result = pickProviderIds(series.ProviderIds);
-              }
+              if (!resp.ok) return emptyProviders;
+              const d = await resp.json();
+              const series = (d.Items ?? [])[0];
+              // Only cache a lookup that actually found the series. Failures
+              // (network, non-ok, empty Items) must not stick, so a later
+              // episode of the same show can retry.
+              if (!series) return emptyProviders;
+              const result = pickProviderIds(series.ProviderIds);
+              seriesProviders.set(seriesId, result);
+              return result;
             } catch (_e) {
               // Best-effort — a failed lookup just leaves the series ids null.
+              return emptyProviders;
             }
-            seriesProviders.set(seriesId, result);
-            return result;
           }
 
           for (const user of users) {
@@ -421,11 +424,13 @@ export const extension = {
 
           // Read-only query against the plugin's activity table. `days`/`limit`
           // are integer-coerced above, so string interpolation is injection-safe.
+          // Playback Reporting stores DateCreated in the server's local clock;
+          // `localtime` keeps the cutoff on that same clock (SQLite `now` is UTC).
           const sql =
             "SELECT rowid, DateCreated, UserId, ItemId, ItemType, ItemName, " +
             "ClientName, DeviceName, PlayDuration " +
             "FROM PlaybackActivity " +
-            `WHERE DateCreated >= datetime('now', '-${days} days') ` +
+            `WHERE DateCreated >= datetime('now', 'localtime', '-${days} days') ` +
             `ORDER BY DateCreated DESC LIMIT ${limit}`;
 
           const resp = await fetch(
