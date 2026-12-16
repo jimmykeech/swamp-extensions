@@ -412,9 +412,16 @@ export function buildRequest(g: GlobalArgsT, path: string, params: Params) {
 /**
  * Technitium answers HTTP 200 with `{"status":"error"}` in the body, so a
  * transport success is not an operation success. Every call must unwrap.
+ * An HTML error page or other non-object body is also a failure: swallowing
+ * JSON.parse into `{}` used to look like success because it has no status.
  */
 export function unwrapEnvelope(parsed: unknown, context: string): Json {
-  const env = (parsed ?? {}) as Json;
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(
+      `Technitium ${context}: expected a JSON object with status "ok"`,
+    );
+  }
+  const env = parsed as Json;
   const status = String(env.status ?? "");
   if (status === "error") {
     throw new Error(
@@ -424,14 +431,20 @@ export function unwrapEnvelope(parsed: unknown, context: string): Json {
   if (status === "invalid-token") {
     throw new Error(`Technitium ${context}: invalid or expired API token`);
   }
+  if (status !== "ok") {
+    throw new Error(
+      `Technitium ${context}: expected status "ok"`,
+    );
+  }
   return (env.response ?? {}) as Json;
 }
 
-function safeJson(text: string): unknown {
+/** Parse a Technitium HTTP 200 body. A non-JSON body is a failed call. */
+export function safeJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    return {};
+    throw new Error("Technitium response is not JSON");
   }
 }
 
@@ -963,7 +976,7 @@ type Ctx = any;
  */
 export const model = {
   type: "@jamesakeech/technitium",
-  version: "2026.12.16.3",
+  version: "2026.12.16.4",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -978,6 +991,10 @@ export const model = {
     toVersion: "2026.12.16.3",
     description:
       "A single-value record_ensure deletes stale same-type siblings.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.4",
+    description: "A non-JSON HTTP 200 is a failed API call.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,

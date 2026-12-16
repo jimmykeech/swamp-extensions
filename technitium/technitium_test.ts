@@ -39,6 +39,7 @@ import {
   toNewWriteParams,
   toReadShape,
   toWriteParams,
+  safeJson,
   unwrapEnvelope,
 } from "./technitium.ts";
 
@@ -295,6 +296,22 @@ Deno.test("an invalid token is named as such, not as a generic failure", () => {
 Deno.test("a success envelope yields its response, or an empty object", () => {
   assertEquals(unwrapEnvelope({ status: "ok", response: { a: 1 } }, "GET /x"), { a: 1 });
   assertEquals(unwrapEnvelope({ status: "ok" }, "GET /x"), {});
+});
+
+Deno.test("HTTP 200 without a status-ok JSON object is a failed call", () => {
+  // An HTML error page used to parse as {}, skip the status checks, and look
+  // like success — zone_enable would then record a write that never happened.
+  assertThrows(
+    () => unwrapEnvelope(safeJson("<html>nope</html>"), "POST /api/zones/enable"),
+    Error,
+  );
+  assertEquals(
+    unwrapEnvelope(
+      safeJson('{"status":"ok","response":{"zone":"example.com"}}'),
+      "POST /api/zones/enable",
+    ),
+    { zone: "example.com" },
+  );
 });
 
 // ---------------------------------------------------------------------------
