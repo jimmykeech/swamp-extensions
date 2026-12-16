@@ -459,7 +459,7 @@ async function verifyInputs(
 /** Bootstrap controller. Keep exactly one instance per project repository. */
 export const model = {
   type: "@jamesakeech/bootstrap",
-  version: "2026.12.16.1",
+  version: "2026.12.16.2",
   upgrades: [{
     toVersion: "2026.09.06.2",
     description:
@@ -489,6 +489,11 @@ export const model = {
     toVersion: "2026.12.16.1",
     description:
       "The README describes this version's API; preserve specPath arguments and accepted baselines.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.2",
+    description:
+      "A schema-invalid project spec stays invalid-configuration; preserve specPath arguments and accepted baselines.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   reports: ["@jamesakeech/bootstrap/readiness"],
@@ -564,38 +569,40 @@ export const model = {
               );
             }
           }
-          const purpose = (raw as Record<string, unknown>).purpose;
-          const hasPurpose = typeof purpose === "string" &&
-            purpose.trim().length > 0 &&
-            !purpose.includes("__BOOTSTRAP_DRAFT__");
-          inspection.status = hasPurpose || acceptedBaselineId
-            ? "needs-configuration"
-            : "needs-details";
-          inspection.nextAction = acceptedBaselineId
-            ? "Use the bootstrap skill to resume from the accepted baseline and reconcile project files; do not restart discovery."
-            : "Use the bootstrap skill to reuse known details, ask only missing project questions, and draft the control plane.";
-          if (!hasPurpose && !acceptedBaselineId) {
-            inspection.nextQuestion =
-              "What would you like to build, and who is it for?";
-          }
-          if (parsed.success) {
-            const instructions = parsed.data.documents.filter((doc) =>
-              doc.role === "instructions"
-            );
-            inspection.instructionsPresent = instructions.length > 0 &&
-              (await Promise.all(
-                instructions.map((doc) => readOptional(doc.path)),
-              ))
-                .every((content) => content !== null);
-            if (!inspection.instructionsPresent) {
-              inspection.issues.push(
-                "Complete the native instruction document inventory and restore missing files.",
-              );
+          if (parsed.success || !text?.trim()) {
+            const purpose = (raw as Record<string, unknown>).purpose;
+            const hasPurpose = typeof purpose === "string" &&
+              purpose.trim().length > 0 &&
+              !purpose.includes("__BOOTSTRAP_DRAFT__");
+            inspection.status = hasPurpose || acceptedBaselineId
+              ? "needs-configuration"
+              : "needs-details";
+            inspection.nextAction = acceptedBaselineId
+              ? "Use the bootstrap skill to resume from the accepted baseline and reconcile project files; do not restart discovery."
+              : "Use the bootstrap skill to reuse known details, ask only missing project questions, and draft the control plane.";
+            if (!hasPurpose && !acceptedBaselineId) {
+              inspection.nextQuestion =
+                "What would you like to build, and who is it for?";
             }
-            if (hasPurpose && inspection.instructionsPresent) {
-              inspection.status = "ready-for-check";
-              inspection.nextAction =
-                "Run check and review the candidate baseline; inspection does not validate or accept it.";
+            if (parsed.success) {
+              const instructions = parsed.data.documents.filter((doc) =>
+                doc.role === "instructions"
+              );
+              inspection.instructionsPresent = instructions.length > 0 &&
+                (await Promise.all(
+                  instructions.map((doc) => readOptional(doc.path)),
+                ))
+                  .every((content) => content !== null);
+              if (!inspection.instructionsPresent) {
+                inspection.issues.push(
+                  "Complete the native instruction document inventory and restore missing files.",
+                );
+              }
+              if (hasPurpose && inspection.instructionsPresent) {
+                inspection.status = "ready-for-check";
+                inspection.nextAction =
+                  "Run check and review the candidate baseline; inspection does not validate or accept it.";
+              }
             }
           }
         } else if (inspection.issues.length === 0) {
