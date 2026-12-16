@@ -344,7 +344,7 @@ async function listLibraryItems(
 /** Model definition for monitoring an Audiobookshelf server. */
 export const model = {
   type: "@jamesakeech/audiobookshelf",
-  version: "2026.12.16.4",
+  version: "2026.12.16.5",
   upgrades: [
     {
       toVersion: "2026.12.16.1",
@@ -365,6 +365,12 @@ export const model = {
       toVersion: "2026.12.16.4",
       description:
         "listening stats record whether the top-10 item list was cut",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.16.5",
+      description:
+        "The README stores the API key from a shell variable and a vault expression. Global arguments unchanged",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

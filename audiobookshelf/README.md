@@ -16,11 +16,11 @@ Create an Audiobookshelf API key and store it in a swamp vault. The sensitive
 
 ```sh
 swamp vault create local_encryption audiobookshelf
-swamp vault put audiobookshelf ABS_API_KEY="<your-api-key>"
+swamp vault put audiobookshelf ABS_API_KEY -- "$ABS_API_KEY"
 
 swamp model create @jamesakeech/audiobookshelf abs \
   --global-arg baseUrl=https://abs.example.com \
-  --global-arg "apiKey=\${{ vault.get('audiobookshelf', 'ABS_API_KEY') }}"
+  --global-arg "apiKey=${{ vault.get('audiobookshelf', 'ABS_API_KEY') }}"
 
 swamp model method run abs libraries
 swamp model method run abs sessions --input limit=100
