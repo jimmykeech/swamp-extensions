@@ -183,7 +183,7 @@ async function listApps(ctx: ExecContext): Promise<RawApp[]> {
 /** Model definition for discovering and monitoring all apps in a Fly org. */
 export const model = {
   type: "@jamesakeech/fly/org",
-  version: "2026.12.16.4",
+  version: "2026.12.16.5",
   upgrades: [{
     toVersion: "2026.12.16.3",
     description:
@@ -193,6 +193,11 @@ export const model = {
     toVersion: "2026.12.16.4",
     description:
       "The README stores the Fly token from a shell variable and a vault expression. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.5",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
