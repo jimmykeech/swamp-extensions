@@ -31,6 +31,7 @@ Select an extension for setup, configuration, and usage.
 | [`@jamesakeech/spotify`](spotify/)                         | Read recent listening activity, top artists, and top tracks with OAuth helpers.   |
 | [`@jamesakeech/sparkyfitness`](sparkyfitness/)             | Log and query a self-hosted SparkyFitness diary.                                  |
 | [`@jamesakeech/technitium`](technitium/)                   | Manage Technitium DNS zones, records, filtering, backups, and clusters.           |
+| [`@jamesakeech/viking-memory`](viking-memory/)             | Read and write long-term memory on an OpenViking server.                           |
 
 ## Installation
 
