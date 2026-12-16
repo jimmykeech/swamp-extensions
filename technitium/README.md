@@ -60,8 +60,9 @@ swamp model method run dns-primary record_ensure \
 Each record requires `domain`, `type`, and `rData`; `ttl` is optional. An
 update that omits `ttl` keeps the live record's TTL.
 `multiValued` defaults to `false`, which updates an existing record of the same
-type at that name. Set it to `true` to add a value while keeping sibling
-records, such as round-robin addresses or multiple MX records.
+type at that name and deletes other same-type records whose rData does not
+match. Set it to `true` to add a value while keeping sibling records, such as
+round-robin addresses or multiple MX records.
 
 `rData` accepts the server's read or write field names. Type-specific mapping
 handles differences for TLSA, SSHFP, and URI records. `record_add` fails if the

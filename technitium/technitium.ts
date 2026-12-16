@@ -305,6 +305,63 @@ export function recordMatchesAfterWrite(
     (sentTtl === undefined || live.ttl === sentTtl);
 }
 
+type EnsureLiveRecord = {
+  type: string;
+  ttl?: number;
+  rData: Record<string, unknown>;
+};
+
+/**
+ * Same-type records a single-valued record_ensure must delete once the desired
+ * rData exists. multiValued true leaves siblings alone.
+ */
+export function recordEnsureStaleSiblings(
+  type: string,
+  wantedRData: Record<string, unknown>,
+  sameType: EnsureLiveRecord[],
+  multiValued: boolean | undefined,
+): EnsureLiveRecord[] {
+  if (multiValued === true) return [];
+  return sameType.filter((r) => !rDataMatches(type, wantedRData, r.rData));
+}
+
+/**
+ * Parameters for POST /zones/records/delete, matching record_delete.
+ */
+export function recordEnsureDeleteParams(args: {
+  domain: string;
+  type: string;
+  zone?: string;
+  rData: Record<string, unknown>;
+}): Params {
+  const params: Params = { domain: args.domain, type: args.type };
+  if (args.zone) params.zone = args.zone;
+  Object.assign(params, toWriteParams(args.type, args.rData));
+  return params;
+}
+
+/** Sibling deletes mean the name is no longer unchanged. */
+export function recordEnsureActionAfterSiblingDeletes(
+  action: "created" | "updated" | "unchanged",
+  deleted: number,
+): "created" | "updated" | "unchanged" {
+  if (deleted > 0 && action === "unchanged") return "updated";
+  return action;
+}
+
+/** True when every same-type record at the name is the desired rData. */
+export function recordEnsureOnlyDesiredRemains(
+  type: string,
+  wantedRData: Record<string, unknown>,
+  live: EnsureLiveRecord[],
+): boolean {
+  const sameType = live.filter((r) =>
+    r.type.toUpperCase() === type.toUpperCase()
+  );
+  return sameType.length > 0 &&
+    sameType.every((r) => rDataMatches(type, wantedRData, r.rData));
+}
+
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
@@ -696,11 +753,12 @@ const RecordSpec = z.object({
   ),
   multiValued: z.boolean().optional().describe(
     "false (default): single-valued — an existing record of this type at " +
-      "this name is UPDATED to the desired rData. true: additive — leaves " +
-      "siblings alone and adds this exact rData if missing. Use true for " +
-      "round-robin A and multiple MX/NS; false for a host's own address, and " +
-      "false for a TLSA being repinned, where leaving the dead pin published " +
-      "alongside the live one would keep validating.",
+      "this name is UPDATED to the desired rData, then every other same-type " +
+      "record at that name whose rData does not match is deleted. true: " +
+      "additive — leaves siblings alone and adds this exact rData if missing. " +
+      "Use true for round-robin A and multiple MX/NS; false for a host's own " +
+      "address, and false for a TLSA being repinned, where leaving the dead " +
+      "pin published alongside the live one would keep validating.",
   ),
 });
 
@@ -905,7 +963,7 @@ type Ctx = any;
  */
 export const model = {
   type: "@jamesakeech/technitium",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   upgrades: [{
     toVersion: "2026.12.16.1",
     description:
@@ -915,6 +973,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "A record update preserves the live TTL when the caller does not set one.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "A single-value record_ensure deletes stale same-type siblings.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   globalArguments: GlobalArgsSchema,
@@ -1277,9 +1340,10 @@ export const model = {
           // raw keys here is what made the upstream report false failures.
           // TTL is part of the check when we sent one — Technitium defaults
           // omitted update ttl to 3600, which rData-only comparison hid.
+          let afterWrite: LiveRecord[] | undefined;
           if (action !== "unchanged") {
-            const after = await getDomainRecords(g, spec.domain, args.zone);
-            const ok = after.some((r) =>
+            afterWrite = await getDomainRecords(g, spec.domain, args.zone);
+            const ok = afterWrite.some((r) =>
               recordMatchesAfterWrite(type, spec.rData, r, sentTtl)
             );
             if (!ok) {
@@ -1290,6 +1354,51 @@ export const model = {
                   }` +
                   (sentTtl !== undefined ? ` ttl ${sentTtl}` : ""),
               );
+            }
+          }
+
+          // Single-valued: the desired rData existing is not enough if a
+          // stale same-type sibling still answers. Delete those, then read
+          // back that only the desired rData remains for this type.
+          if (spec.multiValued !== true) {
+            const current = afterWrite ?? live;
+            const stale = recordEnsureStaleSiblings(
+              type,
+              spec.rData,
+              current.filter((r) => r.type.toUpperCase() === type),
+              spec.multiValued,
+            );
+            for (const sibling of stale) {
+              await apiCall(
+                g,
+                "POST",
+                "/zones/records/delete",
+                recordEnsureDeleteParams({
+                  domain: spec.domain,
+                  type,
+                  zone: args.zone,
+                  rData: sibling.rData,
+                }),
+              );
+            }
+            if (stale.length > 0) {
+              const next = recordEnsureActionAfterSiblingDeletes(
+                action,
+                stale.length,
+              );
+              if (action === "unchanged" && next !== action) {
+                tally.unchanged--;
+                tally.updated++;
+              }
+              action = next;
+              const final = await getDomainRecords(g, spec.domain, args.zone);
+              if (!recordEnsureOnlyDesiredRemains(type, spec.rData, final)) {
+                throw new Error(
+                  `record_ensure ${action} ${type} ${spec.domain} but ` +
+                    `same-type siblings remain besides ` +
+                    JSON.stringify(toReadShape(type, spec.rData)),
+                );
+              }
             }
           }
 

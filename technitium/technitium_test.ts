@@ -28,6 +28,10 @@ import {
   rDataHash,
   rDataMatches,
   RDATA_WRITE_KEYS,
+  recordEnsureActionAfterSiblingDeletes,
+  recordEnsureDeleteParams,
+  recordEnsureOnlyDesiredRemains,
+  recordEnsureStaleSiblings,
   recordEnsureUpdateParams,
   recordInstanceName,
   recordMatchesAfterWrite,
@@ -196,6 +200,47 @@ Deno.test(
         { type: "A", rData: newRData, ttl: 3600 },
         params.ttl as number,
       ),
+    );
+  },
+);
+
+Deno.test(
+  "single-value record_ensure deletes a stale same-type sibling and is not unchanged",
+  () => {
+    // Two A records at one name: desired equals the second. Updating only
+    // sameType[0] would miss this — the desired rData is already present, so
+    // the old path returned unchanged and left the first address answering.
+    const live = [
+      { type: "A", rData: { ipAddress: "192.0.2.10" } },
+      { type: "A", rData: { ipAddress: "192.0.2.20" } },
+    ];
+    const wanted = { ipAddress: "192.0.2.20" };
+    const stale = recordEnsureStaleSiblings("A", wanted, live, false);
+    assertEquals(stale.length, 1);
+    assertEquals(stale[0].rData, { ipAddress: "192.0.2.10" });
+    assertEquals(
+      recordEnsureDeleteParams({
+        domain: "app.example.com",
+        type: "A",
+        rData: stale[0].rData,
+      }),
+      { domain: "app.example.com", type: "A", ipAddress: "192.0.2.10" },
+    );
+    assertEquals(
+      recordEnsureActionAfterSiblingDeletes("unchanged", stale.length),
+      "updated",
+    );
+    assertFalse(recordEnsureOnlyDesiredRemains("A", wanted, live));
+    assert(
+      recordEnsureOnlyDesiredRemains(
+        "A",
+        wanted,
+        live.filter((r) => rDataMatches("A", wanted, r.rData)),
+      ),
+    );
+    assertEquals(
+      recordEnsureStaleSiblings("A", wanted, live, true),
+      [],
     );
   },
 );
