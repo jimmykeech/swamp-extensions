@@ -401,8 +401,9 @@ export type Host = z.infer<typeof HostSchema>;
 
 export const InventoryArgsSchema = z.object({
   /**
-   * Restrict collection to these guest names. Empty means every registered
-   * guest — the default, because a decommissioning plan needs all of them.
+   * Names that must exist on the host. Missing names are warned; every
+   * registered guest is still written, because host totals include them.
+   * Empty means no name check.
    */
   vmNames: z.array(safeArg("vmNames").min(1)).default([]),
   /**

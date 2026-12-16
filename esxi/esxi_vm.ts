@@ -56,6 +56,15 @@ interface MethodContext {
     instanceName: string,
     data: unknown,
   ) => Promise<DataHandle>;
+  deleteResource?: (instanceName: string) => Promise<void>;
+  modelType?: unknown;
+  modelId?: string;
+  dataRepository?: {
+    findAllForModel: (
+      model: unknown,
+      opts: unknown,
+    ) => Promise<Array<{ name?: string; tags?: Record<string, string> }>>;
+  };
   logger: {
     info: (msg: string, props?: Record<string, unknown>) => void;
     warning: (msg: string, props?: Record<string, unknown>) => void;
@@ -104,10 +113,45 @@ function instanceName(vmid: number, name: string): string {
   return slug === "" ? `vm-${vmid}` : `vm-${vmid}-${slug}`;
 }
 
+/**
+ * After a complete inventory write, drop previously stored `vm` instances this
+ * run did not rewrite. No-op without `deleteResource` or a way to list stored
+ * names. Must not run when collection threw before the guest list was complete.
+ * The `host` instance is never deleted.
+ */
+async function dropUnwrittenVms(
+  ctx: MethodContext,
+  writtenNames: Iterable<string>,
+): Promise<void> {
+  if (!ctx.deleteResource) return;
+  const list = ctx.dataRepository?.findAllForModel;
+  if (!list || ctx.modelType == null || ctx.modelId == null) return;
+  const kept = new Set(writtenNames);
+  const existing = await list(ctx.modelType, ctx.modelId);
+  const stale: string[] = [];
+  const seen = new Set<string>();
+  for (const row of existing) {
+    const name = row.name;
+    if (typeof name !== "string" || name.length === 0) continue;
+    if (seen.has(name) || kept.has(name)) continue;
+    if (row.tags?.specName !== "vm") continue;
+    seen.add(name);
+    stale.push(name);
+  }
+  for (const name of stale) {
+    await ctx.deleteResource(name);
+  }
+  if (stale.length > 0) {
+    ctx.logger.info("dropped {count} vm record(s) no longer on the host", {
+      count: stale.length,
+    });
+  }
+}
+
 /** Model definition for standalone-ESXi guest inventory. */
 export const model = {
   type: "@jamesakeech/esxi/vm",
-  version: "2026.12.16.2",
+  version: "2026.12.16.3",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.12.16.1",
@@ -117,6 +161,11 @@ export const model = {
     toVersion: "2026.12.16.2",
     description:
       "a failed esxcli section is recorded on the host instead of an empty inventory list",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.16.3",
+    description:
+      "inventory rewrites every guest and drops vm records that are gone. Global arguments unchanged.",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
@@ -208,17 +257,13 @@ export const model = {
 
         const recordedAt = new Date().toISOString();
         const keys = autoStartKeys(sections);
-        // Every guest is assembled, even when the caller filtered by name: the
-        // host totals describe the whole machine being retired, not a subset.
+        // Every guest is assembled and written, even when the caller named a
+        // subset: the host totals describe the whole machine being retired.
         const all = vmids.map((id) =>
           VmSchema.parse(assembleVm(id, sections, keys, recordedAt))
         );
 
-        const wanted = args.vmNames.length > 0
-          ? new Set(args.vmNames)
-          : undefined;
-        const selected = wanted ? all.filter((v) => wanted.has(v.name)) : all;
-        if (wanted) {
+        if (args.vmNames.length > 0) {
           const missing = args.vmNames.filter((n) =>
             !all.some((v) => v.name === n)
           );
@@ -231,16 +276,17 @@ export const model = {
         }
 
         const handles: DataHandle[] = [];
-        for (const vm of selected) {
+        const writtenVmNames: string[] = [];
+        for (const vm of all) {
           if (vm.warnings.length > 0) {
             ctx.logger.warning("{name}: {count} migration warning(s)", {
               name: vm.name,
               count: vm.warnings.length,
             });
           }
-          handles.push(
-            await ctx.writeResource("vm", instanceName(vm.vmid, vm.name), vm),
-          );
+          const name = instanceName(vm.vmid, vm.name);
+          handles.push(await ctx.writeResource("vm", name, vm));
+          writtenVmNames.push(name);
         }
 
         const host = HostSchema.parse(assembleHost(sections, all, recordedAt));
@@ -263,6 +309,7 @@ export const model = {
           },
         );
         handles.push(await ctx.writeResource("host", "host", host));
+        await dropUnwrittenVms(ctx, writtenVmNames);
 
         return { dataHandles: handles };
       },

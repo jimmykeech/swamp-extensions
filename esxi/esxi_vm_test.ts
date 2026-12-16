@@ -9,7 +9,7 @@
  * @module
  */
 
-import { assertEquals } from "jsr:@std/assert@1";
+import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import {
   buildScript,
   parseAutostart,
@@ -38,8 +38,12 @@ import {
   extractResourceAllocation,
   resolveDiskPath,
 } from "./_lib/esxi/assemble.ts";
-import { buildArgv, buildEnv } from "./_lib/esxi/ssh.ts";
+import { buildArgv, buildEnv, resetSeams, setCommandExecutor } from "./_lib/esxi/ssh.ts";
 import { HostSchema, TransportSchema, VmSchema } from "./_lib/esxi/schemas.ts";
+import { model } from "./esxi_vm.ts";
+
+// deno-lint-ignore no-explicit-any
+const inventory = (model.methods as any).inventory;
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -954,3 +958,127 @@ Deno.test("buildScript never cats raw disk data files", () => {
   // Disk detail is genuinely optional, not always-on.
   assertEquals(buildScript(false).includes("du -ak"), false);
 });
+
+// ---------------------------------------------------------------------------
+// inventory write / drop
+// ---------------------------------------------------------------------------
+
+const DB_SUMMARY = SUMMARY.replace('name = "web01"', 'name = "db01"');
+
+function inventoryStdout(): string {
+  return `${SECTION} host.hostname\nesxi01\n` +
+    `${SECTION} vm.3.summary\n${SUMMARY}\n` +
+    `${SECTION} vm.7.summary\n${DB_SUMMARY}\n`;
+}
+
+function inventoryContext(
+  stored: Array<{ name: string; specName: string }>,
+) {
+  const written: Array<{ specName: string; name: string }> = [];
+  const deleted: string[] = [];
+  const context = {
+    globalArgs: {
+      name: "esxi01",
+      transport: {
+        host: "esxi01",
+        user: "root",
+        port: 22,
+        auth: { kind: "key" as const },
+        connectTimeoutSec: 15,
+        sshBinary: "ssh",
+      },
+      collectTimeoutSec: 300,
+    },
+    writeResource: (
+      specName: string,
+      instanceName: string,
+      _data: unknown,
+    ) => {
+      written.push({ specName, name: instanceName });
+      return Promise.resolve({
+        name: instanceName,
+        specName,
+        kind: "resource",
+        dataId: instanceName,
+        version: 1,
+      });
+    },
+    deleteResource: (instanceName: string) => {
+      deleted.push(instanceName);
+      return Promise.resolve();
+    },
+    modelType: "@jamesakeech/esxi/vm",
+    modelId: "esxi01",
+    dataRepository: {
+      findAllForModel: () =>
+        Promise.resolve(
+          stored.map((row) => ({
+            name: row.name,
+            tags: { specName: row.specName },
+          })),
+        ),
+    },
+    logger: {
+      info: () => {},
+      warning: () => {},
+    },
+  };
+  return { context, written, deleted };
+}
+
+Deno.test(
+  "inventory writes every guest, drops a stored vm that is gone, and does not delete after a thrown collection",
+  async () => {
+    const stored = [
+      { name: "vm-9-gone", specName: "vm" },
+      { name: "vm-3-web01", specName: "vm" },
+      { name: "host", specName: "host" },
+    ];
+    const success = inventoryContext(stored);
+    setCommandExecutor(() =>
+      Promise.resolve({ code: 0, stdout: inventoryStdout(), stderr: "" })
+    );
+    try {
+      await inventory.execute(
+        { vmNames: ["web01"], includeDiskDetail: false },
+        success.context,
+      );
+    } finally {
+      resetSeams();
+    }
+    assertEquals(
+      success.written.filter((w) => w.specName === "vm").map((w) => w.name)
+        .sort(),
+      ["vm-3-web01", "vm-7-db01"],
+    );
+    assertEquals(
+      success.written.some((w) => w.specName === "host" && w.name === "host"),
+      true,
+    );
+    assertEquals(success.deleted, ["vm-9-gone"]);
+
+    const failed = inventoryContext(stored);
+    setCommandExecutor(() =>
+      Promise.resolve({
+        code: 1,
+        stdout: "",
+        stderr: "connection refused",
+      })
+    );
+    try {
+      await assertRejects(
+        () =>
+          inventory.execute(
+            { vmNames: ["web01"], includeDiskDetail: false },
+            failed.context,
+          ),
+        Error,
+        "failed",
+      );
+    } finally {
+      resetSeams();
+    }
+    assertEquals(failed.written, []);
+    assertEquals(failed.deleted, []);
+  },
+);
