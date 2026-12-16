@@ -59,11 +59,17 @@ type Logger = {
 type ExecContext = {
   globalArgs: GlobalArgs;
   logger?: Logger;
+  definition?: { name: string };
   writeResource: (
     specName: string,
     name: string,
     data: Record<string, unknown>,
   ) => Promise<{ name: string }>;
+  deleteResource?: (instanceName: string) => Promise<void>;
+  readModelData?: (
+    modelName: string,
+    specName?: string,
+  ) => Promise<Array<{ name: string }>>;
 };
 
 /** A persisted-data handle returned from a method execution. */
@@ -131,6 +137,38 @@ type RawMachine = {
   checks?: Array<{ status?: string }>;
 };
 
+/**
+ * After a complete successful app list, drop previously stored instances of
+ * `specName` that this run did not write. A failed app list must not call this.
+ */
+async function dropMissing(
+  ctx: ExecContext,
+  specName: string,
+  kept: Iterable<string>,
+): Promise<void> {
+  if (!ctx.deleteResource) return;
+  const keep = new Set(kept);
+  const existing = await existingNames(ctx, specName);
+  for (const name of existing) {
+    if (!keep.has(name)) {
+      await ctx.deleteResource(name);
+    }
+  }
+}
+
+/** Instance names currently stored for `specName` on this model. */
+async function existingNames(
+  ctx: ExecContext,
+  specName: string,
+): Promise<string[]> {
+  const modelName = ctx.definition?.name;
+  if (!modelName || !ctx.readModelData) return [];
+  const records = await ctx.readModelData(modelName, specName);
+  return records
+    .map((r) => r.name)
+    .filter((n) => typeof n === "string" && n.length > 0);
+}
+
 /** List the org's apps via the Machines API. */
 async function listApps(ctx: ExecContext): Promise<RawApp[]> {
   const { orgSlug, apiToken, apiBaseUrl } = ctx.globalArgs;
@@ -145,7 +183,23 @@ async function listApps(ctx: ExecContext): Promise<RawApp[]> {
 /** Model definition for discovering and monitoring all apps in a Fly org. */
 export const model = {
   type: "@jamesakeech/fly/org",
-  version: "2026.07.01.3",
+  version: "2026.12.16.5",
+  upgrades: [{
+    toVersion: "2026.12.16.3",
+    description:
+      "A full list removes volumes, snapshots, machine events, and org apps that are gone. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.4",
+    description:
+      "The README stores the Fly token from a shell variable and a vault expression. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.5",
+    description:
+      "The manifest declares license MIT. Global arguments unchanged.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }],
   globalArguments: GlobalArgsSchema,
   resources: {
     "app": {
@@ -174,6 +228,7 @@ export const model = {
         const fetchedAt = new Date().toISOString();
         const apps = await listApps(ctx);
         const handles: DataHandle[] = [];
+        const kept: string[] = [];
         for (const a of apps) {
           const name = a.name ?? "";
           const record: z.infer<typeof AppSchema> = {
@@ -184,8 +239,11 @@ export const model = {
             network: a.network ?? null,
             fetchedAt,
           };
-          handles.push(await ctx.writeResource("app", `app-${name}`, record));
+          const instance = `app-${name}`;
+          handles.push(await ctx.writeResource("app", instance, record));
+          kept.push(instance);
         }
+        await dropMissing(ctx, "app", kept);
         ctx.logger?.info("Discovered {count} app(s)", { count: apps.length });
         return { dataHandles: handles };
       },
@@ -205,6 +263,7 @@ export const model = {
         const fetchedAt = new Date().toISOString();
         const apps = await listApps(ctx);
         const handles: DataHandle[] = [];
+        const kept: string[] = [];
         for (const a of apps) {
           const name = a.name ?? "";
           // One unreachable app must not fail the whole org summary; capture
@@ -255,10 +314,13 @@ export const model = {
               images: [],
             };
           }
+          const instance = `status-${name}`;
           handles.push(
-            await ctx.writeResource("appStatus", `status-${name}`, record),
+            await ctx.writeResource("appStatus", instance, record),
           );
+          kept.push(instance);
         }
+        await dropMissing(ctx, "appStatus", kept);
         ctx.logger?.info("Summarized {count} app(s)", { count: apps.length });
         return { dataHandles: handles };
       },
