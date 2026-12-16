@@ -21,7 +21,7 @@ export const model = {
   // Literals so the registry catalog lists this behavior. Keep them equal to
   // nixVmVulnScanType and nixVmVulnReportName in nix_vm_vuln.ts.
   type: "@jamesakeech/nix-vm-vuln-scan",
-  version: "2026.12.16.5",
+  version: "2026.12.16.6",
   globalArguments: GlobalArgs,
   upgrades: [{
     toVersion: "2026.12.16.1",
@@ -46,6 +46,11 @@ export const model = {
     toVersion: "2026.12.16.5",
     description:
       "Store paths also match the upstream pname immediately before the version.",
+    upgradeAttributes: (previous: Record<string, unknown>) => previous,
+  }, {
+    toVersion: "2026.12.16.6",
+    description:
+      "GitHub advisories without a parsed version range are not reported.",
     upgradeAttributes: (previous: Record<string, unknown>) => previous,
   }],
   resources: {

@@ -139,12 +139,13 @@ Deno.test("rejects a host that is not NixOS and a target that is not a host name
   assertEquals(sshArgs.includes("accept-new"), false);
 });
 
-Deno.test("compares versions numerically and keeps an unparsed range", () => {
+Deno.test("compares versions numerically and skips an unparsed range", () => {
   assertEquals(versionInRange("1.10", "< 1.9"), false);
   assertEquals(versionInRange("1.9", "< 1.10"), true);
   assertEquals(versionInRange("3.0.13", ">= 1.0.0, < 3.0.14"), true);
   assertEquals(versionInRange("3.0.14", ">= 1.0.0, < 3.0.14"), false);
-  assertEquals(versionInRange("1.2.3", "before 1.2"), true);
+  assertEquals(versionInRange("1.2.3", "before 1.2"), false);
+  assertEquals(versionInRange("1.2.3", ""), false);
   assertEquals(compareVersions("1.2.3", "1.2.4") < 0, true);
 });
 
@@ -381,10 +382,27 @@ Deno.test("matches NixOS advisories by package range and skips a fixed version",
     },
     {
       ghsa_id: "GHSA-dddd-eeee-ffff",
-      summary: "The qemu builder is local",
-      description: "no package metadata",
+      summary: "openssl word match without package metadata",
+      description: "openssl is mentioned",
       severity: "high",
       vulnerabilities: [],
+    },
+    {
+      ghsa_id: "GHSA-gggg-hhhh-iiii",
+      summary: "openssl missing range",
+      severity: "high",
+      vulnerabilities: [{
+        package: { name: "openssl" },
+      }],
+    },
+    {
+      ghsa_id: "GHSA-jjjj-kkkk-llll",
+      summary: "openssl unparsed range",
+      severity: "high",
+      vulnerabilities: [{
+        package: { name: "openssl" },
+        vulnerable_version_range: "before 3.0.14",
+      }],
     },
   ], "nixpkgs");
   assertEquals(findings.map((item) => `${item.packageName}:${item.id}`), ["openssl:GHSA-w5j5-2jpq-3cv3"]);

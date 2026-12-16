@@ -279,14 +279,14 @@ export function normalizeVersion(version: string): string {
 
 export function versionInRange(version: string, range: string): boolean {
   const text = range.trim();
-  if (!text) return true;
+  if (!text) return false;
   const parts = text.split(",").map((part) => part.trim()).filter((part) =>
     part.length > 0
   );
-  if (parts.length === 0) return true;
+  if (parts.length === 0) return false;
   for (const part of parts) {
     const match = part.match(/^(<=|>=|<|>|=|==)\s*([0-9][0-9A-Za-z.+_-]*)$/);
-    if (!match) return true;
+    if (!match) return false;
     const operator = match[1] === "==" ? "=" : match[1];
     const compared = compareVersions(version, match[2]);
     if (operator === "=" && compared !== 0) return false;
@@ -468,26 +468,6 @@ export function findingsFromGithub(
     const url = advisoryUrl(id, advisory.html_url);
     const aliases = aliasList(advisory.cve_id ? [advisory.cve_id] : [], id);
     const vulnerabilities = array(advisory.vulnerabilities);
-    if (vulnerabilities.length === 0) {
-      const text = `${summary} ${clean(advisory.description, 2000)}`;
-      for (const pkg of packages) {
-        if (!packageNames(pkg).some((name) => proseMatch(text, name, source))) {
-          continue;
-        }
-        findings.push(finding({
-          id,
-          aliases,
-          pkg,
-          severity,
-          confidence: source === "nix" ? "nix-advisory" : "nixpkgs-advisory",
-          ecosystem: source === "nix" ? "NixOS/nix" : "NixOS/nixpkgs",
-          summary,
-          url,
-          fixedIn: "",
-        }));
-      }
-      continue;
-    }
     for (const pkg of packages) {
       const match = vulnerabilities.find((entry) =>
         vulnerabilityMatches(entry, pkg)
@@ -982,16 +962,6 @@ function packageNames(pkg: PackageRef): string[] {
   return pkg.pname && pkg.pname !== pkg.name
     ? [pkg.name, pkg.pname]
     : [pkg.name];
-}
-
-function proseMatch(
-  text: string,
-  name: string,
-  source: "nixpkgs" | "nix",
-): boolean {
-  if (name.length < 4 && !(source === "nix" && name === "nix")) return false;
-  const words = text.toLowerCase().split(/[^a-z0-9.+_-]+/);
-  return words.includes(name.toLowerCase());
 }
 
 function finding(input: {

@@ -19,9 +19,8 @@ Two pieces:
 OSV.dev has no Nix ecosystem. A finding with confidence `version-match` means
 the same package name and version are vulnerable in another catalog. Findings
 with confidence `nixpkgs-advisory` or `nix-advisory` come from the published
-GitHub security advisories for NixOS/nixpkgs and NixOS/nix. An advisory range
-that this scanner cannot parse is kept, so a listed fix can still appear when
-the installed version is already newer.
+GitHub security advisories for NixOS/nixpkgs and NixOS/nix. GitHub advisories
+without a parsed version range are not reported.
 
 ## Installation
 
