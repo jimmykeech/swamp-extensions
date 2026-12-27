@@ -1,5 +1,5 @@
 /**
- * HTTP client for a self-hosted SparkyFitness server (v1.13.2).
+ * HTTP client for a self-hosted SparkyFitness server (v1.14.1).
  *
  * Calls the JSON API under `/api` with a Better Auth API key. Diary logging
  * uses the food, exercise, water, and check-in routes. Query methods read
@@ -12,10 +12,11 @@ const timeoutMs = 20_000;
 
 /** One SparkyFitness HTTP call. `path` starts with `/api`. */
 export interface SparkyCall {
-  method: "GET" | "POST" | "PUT" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
+  acceptFiles?: boolean;
   /** Status codes that return a body instead of throwing. */
   allow?: number[];
 }
@@ -81,18 +82,33 @@ export async function sparkySend(
     Accept: "application/json",
     Authorization: `Bearer ${target.apiKey}`,
   };
-  if (call.body !== undefined) headers["Content-Type"] = "application/json";
+  if (call.path === "/api/food-entry-meals") {
+    headers["X-Meal-Model-Version"] = "2";
+  }
+  const form = call.body instanceof FormData ? call.body : undefined;
+  if (!form && call.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
   let response: Response;
   try {
     response = await fetch(requestUrl(origin, call), {
       method: call.method,
       headers,
-      body: call.body === undefined ? undefined : JSON.stringify(call.body),
+      body: form ?? JSON.stringify(call.body),
+      redirect: "error",
       signal: callSignal(target.signal),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new SparkyError(0, call.path, redact(message, [target.apiKey]));
+  }
+  const type = response.headers.get("content-type") ?? "";
+  if (call.acceptFiles && response.ok && type && !type.includes("json")) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return {
+      status: response.status,
+      body: { contentType: type, base64: bytes.toBase64() },
+    };
   }
   const text = await response.text();
   const allowed = call.allow?.includes(response.status) ?? false;

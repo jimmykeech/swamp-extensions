@@ -1,5 +1,5 @@
 /**
- * Map SparkyFitness v1.13.2 JSON into swamp resource records.
+ * Map SparkyFitness v1.14.1 JSON into swamp resource records.
  *
  * The server returns snake_case rows whose numeric columns are sometimes
  * strings. These helpers keep the fields a diary query needs and drop the
@@ -20,7 +20,7 @@ export const LogFoodArgs = z.object({
   mealType: z.string().trim().min(1).max(64),
   quantity: z.number().positive().max(100_000),
   unit: z.string().trim().min(1).max(32),
-  variantId: uuid.optional(),
+  variantId: uuid,
   notes: z.string().max(2_000).default(""),
   entryTime: clock.optional(),
   clientId: uuid.optional(),
@@ -43,6 +43,7 @@ export const LogExerciseArgs = z.object({
   })).max(100).optional(),
   notes: z.string().max(2_000).default(""),
   entryTime: clock.optional(),
+  clientId: uuid.optional(),
 }).check((ctx) => {
   const value = ctx.value;
   if (
@@ -67,29 +68,25 @@ export const LogWaterArgs = z.object({
 /** Arguments for one check-in measurement upsert. */
 export const LogCheckInArgs = z.object({
   entryDate: date,
-  weight: z.number().positive().max(500).optional(),
-  neck: z.number().positive().max(200).optional(),
-  waist: z.number().positive().max(300).optional(),
-  hips: z.number().positive().max(300).optional(),
-  steps: z.number().int().nonnegative().max(200_000).optional(),
-  height: z.number().positive().max(300).optional(),
-  bodyFatPercentage: z.number().positive().max(80).optional(),
+  weight: z.number().positive().max(500).nullish(),
+  neck: z.number().positive().max(200).nullish(),
+  waist: z.number().positive().max(300).nullish(),
+  hips: z.number().positive().max(300).nullish(),
+  steps: z.number().int().nonnegative().max(200_000).nullish(),
+  height: z.number().positive().max(300).nullish(),
+  bodyFatPercentage: z.number().positive().max(80).nullish(),
+  muscleMassKg: z.number().min(0).max(999.99).nullish(),
+  boneMassKg: z.number().min(0).max(999.99).nullish(),
+  bodyWaterPercentage: z.number().min(0).max(100).nullish(),
+  bmr: z.number().min(600).max(6_000).nullish(),
+  restingHeartRate: z.number().int().min(25).max(250).nullish(),
 }).check((ctx) => {
-  const value = ctx.value;
-  const measured = [
-    value.weight,
-    value.neck,
-    value.waist,
-    value.hips,
-    value.steps,
-    value.height,
-    value.bodyFatPercentage,
-  ];
-  if (measured.every((item) => item === undefined)) {
+  const { entryDate: _, ...measurements } = ctx.value;
+  if (Object.values(measurements).every((item) => item === undefined)) {
     ctx.issues.push({
       code: "custom",
       message: "Provide at least one measurement",
-      input: value,
+      input: ctx.value,
     });
   }
 });
@@ -163,6 +160,11 @@ export const CheckIn = z.object({
   steps: z.number().nullable(),
   height: z.number().nullable(),
   bodyFatPercentage: z.number().nullable(),
+  muscleMassKg: z.number().nullable().default(null),
+  boneMassKg: z.number().nullable().default(null),
+  bodyWaterPercentage: z.number().nullable().default(null),
+  bmr: z.number().nullable().default(null),
+  restingHeartRate: z.number().nullable().default(null),
 });
 
 /** Counts for one diary date. Individual rows are separate resources. */
@@ -182,6 +184,7 @@ export const FoodCatalogItem = z.object({
   id: z.string().min(1).max(80),
   name: z.string().max(200),
   brand: z.string().max(200),
+  variantId: z.string().max(80).default(""),
   calories: z.number().nullable(),
   servingSize: z.number().nullable(),
   servingUnit: z.string().max(32),
@@ -319,7 +322,11 @@ function variantOf(
   const direct = record(row.variant) ?? record(row.default_variant) ??
     record(row.defaultVariant);
   if (direct) return direct;
-  if (Array.isArray(row.variants)) return record(row.variants[0]);
+  if (Array.isArray(row.variants)) {
+    return record(
+      row.variants.find((variant) => record(variant)?.is_default === true),
+    ) ?? record(row.variants[0]);
+  }
   return null;
 }
 
@@ -344,6 +351,7 @@ export function foodEntryBody(
 /** JSON body for `POST /api/exercise-entries`. */
 export function exerciseEntryBody(args: LogExercise): Record<string, unknown> {
   return {
+    id: args.clientId,
     exercise_id: args.exerciseId,
     exercise_name: args.exerciseName,
     entry_date: args.entryDate,
@@ -381,6 +389,11 @@ export function checkInBody(args: LogCheckIn): Record<string, unknown> {
     steps: args.steps,
     height: args.height,
     body_fat_percentage: args.bodyFatPercentage,
+    muscle_mass_kg: args.muscleMassKg,
+    bone_mass_kg: args.boneMassKg,
+    body_water_percentage: args.bodyWaterPercentage,
+    bmr: args.bmr,
+    resting_heart_rate: args.restingHeartRate,
   };
 }
 
@@ -394,6 +407,12 @@ export function foodEntryRecord(
   const id = pickText(row, ["id", "entry_id", "entryId"], 80);
   if (!id) return null;
   const food = record(row.food);
+  const quantity = pickNumber(row, ["quantity"]);
+  const servingSize = pickNumber(row, ["serving_size", "servingSize"]);
+  const caloriesPerServing = pickNumber(row, ["calories", "calorie"]);
+  const scale = quantity !== null && servingSize !== null && servingSize > 0
+    ? quantity / servingSize
+    : 1;
   return FoodEntry.parse({
     id,
     entryDate: pickText(row, ["entry_date", "entryDate", "date"], 10) ||
@@ -404,9 +423,9 @@ export function foodEntryRecord(
     variantId: pickText(row, ["variant_id", "variantId"], 80),
     foodName: pickText(row, ["food_name", "foodName", "name"], 200) ||
       pickText(food ?? {}, ["name"], 200),
-    quantity: pickNumber(row, ["quantity"]),
+    quantity,
     unit: pickText(row, ["unit"], 32),
-    calories: pickNumber(row, ["calories", "calorie"]),
+    calories: caloriesPerServing === null ? null : caloriesPerServing * scale,
     notes: pickText(row, ["notes"], 2_000),
     entryTime: pickText(row, ["entry_time", "entryTime"], 5),
     clientId: pickText(row, ["client_id", "clientId"], 80),
@@ -454,16 +473,21 @@ export function exerciseEntryRecords(
   );
 }
 
+/** Read a returned water total, including numeric strings from PostgreSQL. */
+export function waterTotal(value: unknown): number | null {
+  return numberOrNull(value) ??
+    pickNumber(record(value) ?? {}, ["water_ml", "waterMl", "waterIntake"]);
+}
+
 /** Read the daily water total. A bare number is the millilitre total. */
 export function waterRecord(
   value: unknown,
   entryDate: string,
 ): WaterIntakeRecord {
-  const row = record(value);
-  const waterMl = typeof value === "number"
-    ? value
-    : pickNumber(row ?? {}, ["water_ml", "waterMl", "waterIntake"]) ?? 0;
-  return WaterIntake.parse({ entryDate, waterMl: Math.max(0, waterMl) });
+  return WaterIntake.parse({
+    entryDate,
+    waterMl: Math.max(0, waterTotal(value) ?? 0),
+  });
 }
 
 /** Read a check-in row. Null and 404 bodies are a date with `found: false`. */
@@ -471,39 +495,37 @@ export function checkInRecord(
   value: unknown,
   entryDate: string,
 ): CheckInRecord {
-  const row = record(value);
-  const weight = pickNumber(row ?? {}, ["weight"]);
-  const neck = pickNumber(row ?? {}, ["neck"]);
-  const waist = pickNumber(row ?? {}, ["waist"]);
-  const hips = pickNumber(row ?? {}, ["hips"]);
-  const steps = pickNumber(row ?? {}, ["steps"]);
-  const height = pickNumber(row ?? {}, ["height"]);
-  const bodyFatPercentage = pickNumber(row ?? {}, [
-    "body_fat_percentage",
-    "bodyFatPercentage",
-  ]);
-  const found = row !== null && [
-    weight,
-    neck,
-    waist,
-    hips,
-    steps,
-    height,
-    bodyFatPercentage,
-    pickText(row, ["id"], 80),
-  ].some((item) => item !== null && item !== "");
+  const row = record(value) ?? {};
+  const id = pickText(row, ["id"], 80);
+  const measurements = {
+    weight: pickNumber(row, ["weight"]),
+    neck: pickNumber(row, ["neck"]),
+    waist: pickNumber(row, ["waist"]),
+    hips: pickNumber(row, ["hips"]),
+    steps: pickNumber(row, ["steps"]),
+    height: pickNumber(row, ["height"]),
+    bodyFatPercentage: pickNumber(row, [
+      "body_fat_percentage",
+      "bodyFatPercentage",
+    ]),
+    muscleMassKg: pickNumber(row, ["muscle_mass_kg", "muscleMassKg"]),
+    boneMassKg: pickNumber(row, ["bone_mass_kg", "boneMassKg"]),
+    bodyWaterPercentage: pickNumber(row, [
+      "body_water_percentage",
+      "bodyWaterPercentage",
+    ]),
+    bmr: pickNumber(row, ["bmr"]),
+    restingHeartRate: pickNumber(row, [
+      "resting_heart_rate",
+      "restingHeartRate",
+    ]),
+  };
   return CheckIn.parse({
-    id: pickText(row ?? {}, ["id"], 80),
-    entryDate: pickText(row ?? {}, ["entry_date", "entryDate"], 10) ||
-      entryDate,
-    found,
-    weight,
-    neck,
-    waist,
-    hips,
-    steps,
-    height,
-    bodyFatPercentage,
+    id,
+    entryDate: pickText(row, ["entry_date", "entryDate"], 10) || entryDate,
+    found: id !== "" ||
+      Object.values(measurements).some((item) => item !== null),
+    ...measurements,
   });
 }
 
@@ -547,10 +569,11 @@ export function foodCatalogRecord(value: unknown): FoodCatalogRecord | null {
     id,
     name,
     brand: pickText(row, ["brand", "brand_name"], 200),
-    calories: pickNumber(row, ["calories"]) ??
-      pickNumber(variant ?? {}, ["calories"]),
-    servingSize: pickNumber(variant ?? {}, ["serving_size", "servingSize"]),
-    servingUnit: pickText(variant ?? {}, ["serving_unit", "servingUnit"], 32),
+    variantId: pickText(variant ?? {}, ["id"], 80) ||
+      pickText(row, ["default_variant_id", "variant_id", "variantId"], 80),
+    calories: pickNumber(variant ?? row, ["calories"]),
+    servingSize: pickNumber(variant ?? row, ["serving_size", "servingSize"]),
+    servingUnit: pickText(variant ?? row, ["serving_unit", "servingUnit"], 32),
   });
 }
 

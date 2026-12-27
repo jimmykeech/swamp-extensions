@@ -5,12 +5,12 @@
  * as one resource per row. Library search writes one catalog resource per
  * match so `swamp data query` can filter it. The API key stays in the vault.
  *
- * Targets SparkyFitness server v1.13.2. Food creates accept `client_id` and
- * return the original row when that id is repeated. Exercise creates always
- * add a new diary row.
+ * Targets SparkyFitness server v1.14.1. Food, exercise, and water
+ * creates accept a caller-supplied `clientId` for safe retries.
  *
  * @module
  */
+import { apiMethods, ApiRecord } from "./api.ts";
 import { z } from "npm:zod@4.1.12";
 import { sparkyProbe, sparkySend, type SparkyTarget } from "./client.ts";
 import {
@@ -47,6 +47,7 @@ import {
   waterBody,
   WaterIntake,
   waterRecord,
+  waterTotal,
 } from "./records.ts";
 
 const GlobalArgs = z.object({
@@ -133,7 +134,7 @@ async function logFood(
     entryDate: row.entryDate || args.entryDate,
     mealType: row.mealType || args.mealType,
     foodId: row.foodId || args.foodId,
-    variantId: row.variantId || args.variantId || "",
+    variantId: row.variantId || args.variantId,
     quantity: row.quantity ?? args.quantity,
     unit: row.unit || args.unit,
     notes: row.notes || args.notes,
@@ -143,7 +144,7 @@ async function logFood(
   return { dataHandles: [handle] };
 }
 
-/** Log one exercise row. Each call adds a diary row, including a repeat of the same exercise. */
+/** Log one exercise row. Pass `clientId` to replay the original entry. */
 async function logExercise(
   args: z.infer<typeof LogExerciseArgs>,
   context: MethodContext,
@@ -158,6 +159,10 @@ async function logExercise(
   );
   const [row] = exerciseEntryRecords(response.body, args.entryDate);
   if (!row) throw new Error("SparkyFitness exercise entry response had no id");
+  if (response.status === 200) {
+    const handle = await writeExercise(context.writeResource, row);
+    return { dataHandles: [handle] };
+  }
   const handle = await writeExercise(context.writeResource, {
     ...row,
     entryDate: row.entryDate || args.entryDate,
@@ -179,23 +184,30 @@ async function logExercise(
   return { dataHandles: [handle] };
 }
 
-/** Log a millilitre amount, then store that date's water total. */
+/** Log a millilitre amount. Reuse `clientId` to recover the total on retry. */
 async function logWater(
   args: z.infer<typeof LogWaterArgs>,
   context: MethodContext,
 ) {
   const clientId = args.clientId ?? crypto.randomUUID();
   const target = targetOf(context.globalArgs, context.signal);
-  await sparkySend(target, {
+  const created = await sparkySend(target, {
     method: "POST",
     path: "/api/v2/measurements/water-intake/custom",
     body: waterBody(args, clientId),
   });
-  const current = await sparkySend(target, {
-    method: "GET",
-    path: `/api/v2/measurements/water-intake/${args.entryDate}`,
-  });
-  const row = waterRecord(current.body, args.entryDate);
+  let waterMl = waterTotal(created.body);
+  if (waterMl === null) {
+    const current = await sparkySend(target, {
+      method: "GET",
+      path: `/api/v2/measurements/water-intake/${args.entryDate}`,
+    });
+    waterMl = waterTotal(current.body);
+  }
+  if (waterMl === null) {
+    throw new Error("SparkyFitness water intake response had no total");
+  }
+  const row = waterRecord(waterMl, args.entryDate);
   const handle = await context.writeResource(
     "waterIntake",
     resourceName("water", args.entryDate),
@@ -218,22 +230,15 @@ async function logCheckIn(
     },
   );
   const row = checkInRecord(response.body, args.entryDate);
-  const stored = CheckIn.parse({
-    ...row,
-    found: true,
-    entryDate: row.entryDate || args.entryDate,
-    weight: row.weight ?? args.weight ?? null,
-    neck: row.neck ?? args.neck ?? null,
-    waist: row.waist ?? args.waist ?? null,
-    hips: row.hips ?? args.hips ?? null,
-    steps: row.steps ?? args.steps ?? null,
-    height: row.height ?? args.height ?? null,
-    bodyFatPercentage: row.bodyFatPercentage ?? args.bodyFatPercentage ?? null,
-  });
+  if (!row.found) {
+    throw new Error(
+      "SparkyFitness check-in response had no measurements or id",
+    );
+  }
   const handle = await context.writeResource(
     "checkIn",
-    resourceName("checkin", stored.entryDate),
-    data(stored),
+    resourceName("checkin", row.entryDate),
+    data(row),
   );
   return { dataHandles: [handle] };
 }
@@ -431,9 +436,20 @@ async function deleteExerciseEntry(
 /** Model for the signed-in user's SparkyFitness diary. */
 export const model = {
   type: "@jamesakeech/sparkyfitness",
-  version: "2026.12.08.1",
+  version: "2026.12.28.1",
   globalArguments: GlobalArgs,
   resources: {
+    apiRecord: {
+      ...resource,
+      description: "SparkyFitness response row or operation receipt",
+      schema: ApiRecord,
+    },
+    privateApiRecord: {
+      ...resource,
+      description: "Protected configuration or identity response",
+      schema: ApiRecord,
+      sensitiveOutput: true,
+    },
     foodEntry: {
       ...resource,
       description: "One SparkyFitness food diary row",
@@ -479,6 +495,14 @@ export const model = {
     "api-ready": {
       description: "SparkyFitness answers /api/health and accepts the API key",
       labels: ["live"],
+      appliesTo: [
+        "logFood",
+        "logExercise",
+        "logWater",
+        "logCheckIn",
+        "deleteFoodEntry",
+        "deleteExerciseEntry",
+      ],
       execute: async (context: CheckContext) => {
         const failure = await sparkyProbe(
           targetOf(context.globalArgs, context.signal),
@@ -489,6 +513,7 @@ export const model = {
     },
   },
   methods: {
+    ...apiMethods,
     logFood: {
       description:
         "Add a food diary entry. clientId makes a repeat return the same row",
@@ -496,18 +521,20 @@ export const model = {
       execute: logFood,
     },
     logExercise: {
-      description: "Add an exercise diary entry",
+      description:
+        "Add an exercise diary entry. Reuse clientId to replay the same row",
       arguments: LogExerciseArgs,
       execute: logExercise,
     },
     logWater: {
       description:
-        "Log a water amount in millilitres and store that date's total",
+        "Log water in millilitres and store the daily total. Reuse clientId on retry",
       arguments: LogWaterArgs,
       execute: logWater,
     },
     logCheckIn: {
-      description: "Save check-in measurements for one date",
+      description:
+        "Save check-in measurements for one date. Pass null to clear a measurement",
       arguments: LogCheckInArgs,
       execute: logCheckIn,
     },
