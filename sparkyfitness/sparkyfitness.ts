@@ -437,6 +437,12 @@ async function deleteExerciseEntry(
 export const model = {
   type: "@jamesakeech/sparkyfitness",
   version: "2026.12.28.1",
+  upgrades: [{
+    toVersion: "2026.12.28.1",
+    description:
+      "Keep the existing server URL and API key for the expanded API.",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: GlobalArgs,
   resources: {
     apiRecord: {
